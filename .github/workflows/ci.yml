@@ -23,8 +23,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '
-')"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$AUTH" fetch -q --tags origin "$GITHUB_REF"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
@@ -65,8 +64,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '
-')"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$AUTH" fetch -q --tags origin "$GITHUB_REF"
           git checkout -q FETCH_HEAD
           git log -1 --oneline

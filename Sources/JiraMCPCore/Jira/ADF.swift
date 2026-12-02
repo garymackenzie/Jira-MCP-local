@@ -204,7 +204,8 @@ public enum ADF {
                 var node: [String: JSONValue] = ["type": "codeBlock"]
                 if !lang.isEmpty { node["attrs"] = ["language": .string(lang)] }
                 let text = code.joined(separator: "\n")
-                node["content"] = text.isEmpty ? [] : [["type": "text", "text": .string(text)]]
+                let content: JSONValue = text.isEmpty ? .array([]) : .array([["type": "text", "text": .string(text)]])
+                node["content"] = content
                 blocks.append(.object(node))
                 continue
             }

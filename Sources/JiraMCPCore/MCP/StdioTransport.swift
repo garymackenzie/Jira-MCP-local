@@ -24,9 +24,9 @@ public final class StdoutWriter: @unchecked Sendable {
         while offset < bytes.count {
             let n = bytes.withUnsafeBytes { buf in
                 #if canImport(Darwin)
-                    Darwin.write(STDOUT_FILENO, buf.baseAddress! + offset, buf.count - offset)
+                    return Darwin.write(STDOUT_FILENO, buf.baseAddress! + offset, buf.count - offset)
                 #else
-                    Glibc.write(STDOUT_FILENO, buf.baseAddress! + offset, buf.count - offset)
+                    return Glibc.write(STDOUT_FILENO, buf.baseAddress! + offset, buf.count - offset)
                 #endif
             }
             if n < 0 {

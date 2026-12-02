@@ -226,7 +226,8 @@ enum WriteTools {
         let client = ctx.client
         let key = try JiraClient.issueKey(try args.string("issue_key"))
         let user = try await client.resolveUser(try args.optionalString("assignee") ?? "")
-        let body: JSONValue = user.isNull ? [client.isCloud ? "accountId" : "name": .null] : user
+        let idKey = client.isCloud ? "accountId" : "name"
+        let body: JSONValue = user.isNull ? .object([idKey: .null]) : user
         try await client.request("PUT", client.api("issue/\(JiraClient.segment(key))/assignee"), body: body)
         return .json(["issue": .string(key), "assignee": user.isNull ? "Unassigned" : user, "url": .string(client.browseURL(key))])
     }
@@ -255,14 +256,14 @@ enum WriteTools {
         // Resolve the type by name or by its inward/outward phrase.
         let types = (try await client.get(client.api("issueLinkType")))["issueLinkTypes"]?.arrayValue ?? []
         let lower = typeName.lowercased()
-        var type = types.first { $0["name"]?.stringValue?.lowercased() == lower }
+        var found = types.first { $0["name"]?.stringValue?.lowercased() == lower }
             ?? types.first { $0["outward"]?.stringValue?.lowercased() == lower }
         var reversed = false
-        if type == nil, let inward = types.first(where: { $0["inward"]?.stringValue?.lowercased() == lower }) {
-            type = inward
+        if found == nil, let inward = types.first(where: { $0["inward"]?.stringValue?.lowercased() == lower }) {
+            found = inward
             reversed = true  // "is blocked by" → swap the issues
         }
-        guard let type, let name = type["name"]?.stringValue else {
+        guard let type = found, let name = type["name"]?.stringValue else {
             let names = types.compactMap { $0["name"]?.stringValue }.joined(separator: ", ")
             throw ToolArgumentError("Unknown link type “\(typeName)”. Available: \(names)")
         }

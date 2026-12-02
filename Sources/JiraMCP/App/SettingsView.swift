@@ -213,7 +213,7 @@
                 ProgressView().controlSize(.small)
                 Text("Checking…").foregroundStyle(.secondary)
             } else {
-                switch status {
+                switch status ?? .unknown {
                 case .connected(let name):
                     Label("Connected as \(name)", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)

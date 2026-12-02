@@ -240,7 +240,7 @@ enum ReadTools {
             try args.string("query"),
             assignableToProject: try args.optionalString("assignable_to_project")?.uppercased(),
             maxResults: try args.int("max_results", default: 20, range: 1...50))
-        return .json(["users": .array(users.compactMap(JiraFormat.user))])
+        return .json(["users": .array(users.compactMap { JiraFormat.user($0) })])
     }
 
     static let getCreateMetadata = Tool(

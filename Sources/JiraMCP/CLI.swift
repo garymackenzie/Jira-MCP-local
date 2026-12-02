@@ -83,7 +83,7 @@ enum CLI {
             config.username = prompt("Atlassian account email", default: config.username)
             print("Create an API token at \(JiraURL.tokenCreationPage(for: url, deployment: .cloud).absoluteString)")
         } else {
-            let usePAT = prompt("Use a personal access token? (y/n)", default: config.authMethod == .bearer ? "y" : "y")
+            let usePAT = prompt("Use a personal access token? (y/n)", default: config.authMethod == .basic && !config.username.isEmpty ? "n" : "y")
             config.authMethod = usePAT.lowercased().hasPrefix("y") ? .bearer : .basic
             if config.authMethod == .basic {
                 config.username = prompt("Jira username", default: config.username)

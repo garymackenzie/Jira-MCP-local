@@ -41,9 +41,9 @@ public final class Log: @unchecked Sendable {
         if level == .debug && !debugEnabled { return }
         let line = "\(Self.timestamp()) [\(level.rawValue)] \(message())\n"
         let data = Data(line.utf8)
-        queue.async { [writesToStderr, fileHandle] in
-            if writesToStderr { FileHandle.standardError.write(data) }
-            fileHandle?.write(data)
+        queue.async {
+            if self.writesToStderr { FileHandle.standardError.write(data) }
+            self.fileHandle?.write(data)
         }
     }
 
