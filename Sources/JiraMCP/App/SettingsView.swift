@@ -109,6 +109,12 @@
                     }
                     .disabled(deployment == .dataCenter && normalizedURL == nil)
                     Spacer()
+                    if model.hasToken {
+                        Button("Remove Saved Token…") {
+                            model.removeCredentials()
+                            if !model.hasToken { SettingsWindowController.shared.show(model: model) }
+                        }
+                    }
                 }
             } header: {
                 Text("2. Sign in")

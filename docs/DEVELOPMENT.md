@@ -1,0 +1,134 @@
+# Advanced setup & development
+
+## How it fits together
+
+```
+┌──────────────────┐   stdio (JSON-RPC)   ┌────────────────────────┐   HTTPS   ┌────────────┐
+│ Claude Desktop / │ ───────────────────▶ │ JiraMCP mcp            │ ────────▶ │ Your Jira  │
+│ Claude Code      │ ◀─────────────────── │ (MCP server)           │ ◀──────── │ site       │
+└──────────────────┘                      └────────────────────────┘           └────────────┘
+                                                 ▲ reads (on every call)
+                                                 │
+                     ┌───────────────────────────┴──────────────┐
+                     │ config.json (settings) + Keychain (token) │
+                     └───────────────────────────▲──────────────┘
+                                                 │ writes
+                                          ┌──────┴───────┐
+                                          │ JiraMCP      │  menu bar app
+                                          │ (no args)    │
+                                          └──────────────┘
+```
+
+- There's a **single executable**. Run with no arguments, it's the menu bar app. Run with `mcp`, it's the MCP server Claude launches. Run with `doctor` or `setup`, it's a command-line tool.
+- The server reads the settings file and Keychain **on every call**, so menu bar changes apply immediately. It also checks the settings every 2 seconds and sends `notifications/tools/list_changed` when the visible tool set changes.
+- The server is stateless apart from a cached HTTP client, and exits when Claude closes its stdin.
+
+### Source layout
+
+| Path | Contents |
+|---|---|
+| `Sources/JiraMCPCore/MCP/` | MCP protocol (JSON-RPC 2.0, protocol version negotiation, tools, cancellation, list-changed) and the stdio transport |
+| `Sources/JiraMCPCore/Jira/` | HTTP client with access-policy enforcement, retries and friendly errors; Cloud vs Server/DC differences; ADF ⇄ Markdown conversion; response formatting |
+| `Sources/JiraMCPCore/Tools/` | Tool definitions (read, write, raw API) and registry |
+| `Sources/JiraMCPCore/Support/` | Settings, Keychain, URL normalisation, access policy, Claude integration, diagnostics, logging |
+| `Sources/JiraMCP/` | Executable: entry point and CLI, plus `App/` (SwiftUI menu bar app, macOS only) |
+| `Tests/JiraMCPCoreTests/` | Unit tests, using a mock HTTP transport (no network needed) |
+| `scripts/` | App bundling, icon, smoke test |
+
+The core library is platform-neutral and builds and tests on Linux too (CI checks this). Only the menu bar UI and the Keychain are macOS-specific.
+
+### Design decisions
+
+- **Swift, no dependencies.** A native app installs and runs without Python or Node.js. With no dependencies, a credential-handling tool has a minimal supply chain. The MCP subset a tools-only server needs is small and fully tested here.
+- **Curated tools plus a raw API tool.** The curated tools cover common work with compact, LLM-friendly output. `jira_api_request` covers everything else the token allows, under the same access policy.
+- **Defence in depth for read-only.** Write tools are hidden, checked again when called, and every HTTP request is classified (`GET` = read, `DELETE` = delete, `POST` = write unless it's on a query-only allow-list) before it's sent.
+- **Errors as tool results.** Jira errors are returned as `isError: true` results with plain-language guidance, so Claude can explain them or fix its call.
+
+## Building
+
+Requirements: macOS 13+, Swift 5.9+ (Xcode 15+ or the Command Line Tools).
+
+```bash
+make build      # swift build
+make test       # unit tests
+make smoke      # end-to-end test of the real stdio server
+make app        # dist/JiraMCP.app + dist/JiraMCP-<version>.zip
+make install    # build and install into /Applications, then open it
+make doctor     # run the setup check with a debug build
+```
+
+To run the server by hand and talk to it:
+
+```bash
+swift build
+echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"me","version":"1"}}}' \
+  | .build/debug/JiraMCP mcp
+```
+
+The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is handy for interactive testing:
+
+```bash
+npx @modelcontextprotocol/inspector "$(swift build --show-bin-path)/JiraMCP" mcp
+```
+
+## Configuring without the app
+
+### Terminal setup
+
+```bash
+/Applications/JiraMCP.app/Contents/MacOS/JiraMCP setup
+```
+
+This asks the same questions as the Settings window and stores the token in the Keychain.
+
+### Environment variables (headless / CI / Linux)
+
+When `JIRA_URL` is set, connection settings come from the environment instead of the saved settings:
+
+| Variable | Meaning |
+|---|---|
+| `JIRA_URL` | Jira base URL |
+| `JIRA_EMAIL` / `JIRA_USERNAME` | Email (Cloud) or username (Server/DC basic auth) |
+| `JIRA_API_TOKEN` | API token (basic auth) |
+| `JIRA_PERSONAL_TOKEN` | Server/DC personal access token (bearer auth) |
+| `JIRA_DEPLOYMENT` | `cloud` or `datacenter` (guessed from the URL if absent) |
+| `JIRA_ACCESS_MODE` | `read-only` (default) or `read-write` |
+| `JIRA_ALLOW_DELETE` | `true` to allow deletes (also needs `read-write`) |
+| `JIRA_MCP_CONFIG_DIR` | Use a different settings folder |
+| `JIRA_MCP_DEBUG` | Any value: log every HTTP request (never headers or bodies) |
+
+> Putting a token in an MCP client's config file stores it in plain text. On a Mac, prefer the app or `JiraMCP setup`, which use the Keychain.
+
+On Linux, `JiraMCP setup` stores the token in `~/.config/jira-mcp/token` (mode 600).
+
+### Claude Desktop config by hand
+
+`~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "jira": {
+      "command": "/Applications/JiraMCP.app/Contents/MacOS/JiraMCP",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Releases
+
+1. Update `VERSION` and `Sources/JiraMCPCore/Support/Version.swift` (the build fails if they differ), and add an entry to `CHANGELOG.md`.
+2. Tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
+3. The **Release** workflow tests, builds a universal app and attaches the zip to a GitHub release.
+
+To have release builds **signed and notarized** (so users don't see a Gatekeeper warning), add these repository secrets: `MACOS_CERTIFICATE_P12` (base64 Developer ID Application certificate), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password).
+
+Locally: `CODESIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<notarytool profile> scripts/build-app.sh`.
+
+## Protocol support
+
+- MCP protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` (negotiated).
+- `initialize` (with server `instructions`), `ping`, `tools/list`, `tools/call`, `notifications/cancelled`, `notifications/tools/list_changed`; empty `resources/list` and `prompts/list` for clients that ask anyway.
+- Tool annotations: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `title`.
+- stdout carries only protocol messages. Logs go to stderr and the log file.
