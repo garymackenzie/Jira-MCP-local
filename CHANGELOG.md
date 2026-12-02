@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- Fix building with only Apple's Command Line Tools (no Xcode) on the newest macOS SDKs, where `./install.sh` failed with "external macro implementation type 'SwiftUIMacros.StateMacro' could not be found".
+- CI now also builds with Command Line Tools only on the newest macOS.
+
 ## 1.0.0
 
 First release.

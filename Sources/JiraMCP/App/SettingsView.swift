@@ -3,30 +3,84 @@
     import JiraMCPCore
     import SwiftUI
 
+    /// Editable copy of the settings shown in the window.
+    ///
+    /// Deliberately an `ObservableObject` rather than SwiftUI `@State`: in the
+    /// newest macOS SDKs `@State` is implemented as a compiler macro whose
+    /// plugin ships only with full Xcode, so `@State` breaks builds that use
+    /// just the Command Line Tools.
+    @MainActor
+    final class SettingsDraft: ObservableObject {
+        @Published var url: String
+        @Published var deployment: Deployment
+        @Published var authMethod: AuthMethod
+        @Published var username: String
+        @Published var token = ""
+        @Published var accessMode: AccessMode
+        @Published var allowDelete: Bool
+        @Published var deploymentChosenByUser: Bool
+        @Published var busy = false
+        @Published var status: ConnectionState?
+
+        init(config c: AppConfig) {
+            url = c.jiraURL
+            deployment = c.deployment
+            authMethod = c.authMethod
+            username = c.username
+            accessMode = c.accessMode
+            allowDelete = c.effectiveAllowDelete
+            deploymentChosenByUser = !c.jiraURL.isEmpty
+        }
+    }
+
     struct SettingsView: View {
         @ObservedObject var model: AppModel
+        @ObservedObject var form: SettingsDraft
 
-        @State private var url: String
-        @State private var deployment: Deployment
-        @State private var authMethod: AuthMethod
-        @State private var username: String
-        @State private var token = ""
-        @State private var accessMode: AccessMode
-        @State private var allowDelete: Bool
-        @State private var deploymentChosenByUser = false
-        @State private var busy = false
-        @State private var status: ConnectionState?
-
-        init(model: AppModel) {
+        init(model: AppModel, form: SettingsDraft) {
             self.model = model
-            let c = model.config
-            _url = State(initialValue: c.jiraURL)
-            _deployment = State(initialValue: c.deployment)
-            _authMethod = State(initialValue: c.authMethod)
-            _username = State(initialValue: c.username)
-            _accessMode = State(initialValue: c.accessMode)
-            _allowDelete = State(initialValue: c.effectiveAllowDelete)
-            _deploymentChosenByUser = State(initialValue: !c.jiraURL.isEmpty)
+            self.form = form
+        }
+
+        private var url: String {
+            get { form.url }
+            nonmutating set { form.url = newValue }
+        }
+        private var deployment: Deployment {
+            get { form.deployment }
+            nonmutating set { form.deployment = newValue }
+        }
+        private var authMethod: AuthMethod {
+            get { form.authMethod }
+            nonmutating set { form.authMethod = newValue }
+        }
+        private var username: String {
+            get { form.username }
+            nonmutating set { form.username = newValue }
+        }
+        private var token: String {
+            get { form.token }
+            nonmutating set { form.token = newValue }
+        }
+        private var accessMode: AccessMode {
+            get { form.accessMode }
+            nonmutating set { form.accessMode = newValue }
+        }
+        private var allowDelete: Bool {
+            get { form.allowDelete }
+            nonmutating set { form.allowDelete = newValue }
+        }
+        private var deploymentChosenByUser: Bool {
+            get { form.deploymentChosenByUser }
+            nonmutating set { form.deploymentChosenByUser = newValue }
+        }
+        private var busy: Bool {
+            get { form.busy }
+            nonmutating set { form.busy = newValue }
+        }
+        private var status: ConnectionState? {
+            get { form.status }
+            nonmutating set { form.status = newValue }
         }
 
         private var normalizedURL: URL? { try? JiraURL.normalize(url) }
@@ -65,7 +119,7 @@
 
         private var siteSection: some View {
             Section {
-                TextField("Jira address", text: $url, prompt: Text("https://your-company.atlassian.net"))
+                TextField("Jira address", text: $form.url, prompt: Text("https://your-company.atlassian.net"))
                     .disableAutocorrection(true)
                 Picker("Jira type", selection: Binding(get: { deployment }, set: { deployment = $0; deploymentChosenByUser = true })) {
                     Text("Cloud").tag(Deployment.cloud)
@@ -86,22 +140,22 @@
         private var signInSection: some View {
             Section {
                 if deployment == .cloud {
-                    TextField("Email", text: $username, prompt: Text("you@example.com"))
+                    TextField("Email", text: $form.username, prompt: Text("you@example.com"))
                         .textContentType(.username)
                         .disableAutocorrection(true)
                 } else {
-                    Picker("Sign in with", selection: $authMethod) {
+                    Picker("Sign in with", selection: $form.authMethod) {
                         Text("Personal access token").tag(AuthMethod.bearer)
                         Text("Username + password").tag(AuthMethod.basic)
                     }
                     if authMethod == .basic {
-                        TextField("Username", text: $username)
+                        TextField("Username", text: $form.username)
                             .textContentType(.username)
                             .disableAutocorrection(true)
                     }
                 }
                 SecureField(
-                    tokenLabel, text: $token,
+                    tokenLabel, text: $form.token,
                     prompt: Text(model.hasToken ? "Saved in Keychain — leave empty to keep it" : "Paste it here"))
                 HStack {
                     Button(deployment == .cloud ? "Create an API Token…" : "Create a Personal Access Token…") {
@@ -140,12 +194,12 @@
 
         private var accessSection: some View {
             Section {
-                Picker("Claude can", selection: $accessMode) {
+                Picker("Claude can", selection: $form.accessMode) {
                     Text("Only read (recommended)").tag(AccessMode.readOnly)
                     Text("Read and make changes").tag(AccessMode.readWrite)
                 }
                 .pickerStyle(.radioGroup)
-                Toggle("Also allow deleting issues and comments", isOn: $allowDelete)
+                Toggle("Also allow deleting issues and comments", isOn: $form.allowDelete)
                     .disabled(accessMode == .readOnly)
             } header: {
                 Text("3. What Claude may do")
