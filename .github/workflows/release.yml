@@ -21,6 +21,9 @@ permissions:
 jobs:
   release:
     runs-on: macos-15
+    # Signing secrets live in the protected "release" environment (tag rule
+    # v*, required reviewer). Repository-level secrets also still work.
+    environment: release
     timeout-minutes: 45
     env:
       HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}

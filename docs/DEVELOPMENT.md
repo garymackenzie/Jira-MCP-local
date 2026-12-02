@@ -122,7 +122,7 @@ On Linux, `JiraMCP setup` stores the token in `~/.config/jira-mcp/token` (mode 6
 2. Tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
 3. The **Release** workflow tests, builds a universal app and attaches the zip to a GitHub release.
 
-To have release builds **signed and notarized** (so users don't see a Gatekeeper warning), add these repository secrets: `MACOS_CERTIFICATE_P12` (base64 Developer ID Application certificate), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password).
+To have release builds **signed and notarized** (so users don't see a Gatekeeper warning), add these secrets to a GitHub environment named `release` (recommended: restrict it to `v*` tags and add yourself as a required reviewer), or as repository secrets: `MACOS_CERTIFICATE_P12` (base64 Developer ID Application certificate), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password). The release job runs in the `release` environment, so with a required reviewer each release waits for your approval before it can use the signing certificate.
 
 Locally: `CODESIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<notarytool profile> scripts/build-app.sh`.
 
