@@ -54,7 +54,7 @@
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
             }
-            .frame(width: 580, height: 700)
+            .frame(minWidth: 560, idealWidth: 580, maxWidth: 900, minHeight: 420, idealHeight: 700, maxHeight: .infinity)
             .onChange(of: url) { newValue in
                 guard !deploymentChosenByUser, let u = try? JiraURL.normalize(newValue) else { return }
                 deployment = JiraURL.guessDeployment(for: u)

@@ -110,9 +110,12 @@
             } else {
                 let window = NSWindow(contentViewController: hosting)
                 window.title = "Jira MCP Settings"
-                window.styleMask = [.titled, .closable, .miniaturizable]
+                window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
                 window.isReleasedWhenClosed = false
                 window.delegate = self
+                // Size to fit the screen (the form scrolls), then centre.
+                let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.size ?? NSSize(width: 800, height: 800)
+                window.setContentSize(NSSize(width: 580, height: min(700, visible.height - 60)))
                 window.center()
                 self.window = window
             }
