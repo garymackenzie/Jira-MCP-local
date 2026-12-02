@@ -34,7 +34,7 @@ final class MCPServerTests: XCTestCase {
         let box = PolicyBox(policy)
         let client = Fixtures.client(transport: transport, policy: box)
         let output = OutputCollector()
-        let server = MCPServer(provider: MockProvider(client: client, box: box), send: { output.append($0) })
+        let server = MCPServer(provider: MockProvider(jiraClient: client, box: box), send: { output.append($0) })
         return (server, output, box)
     }
 

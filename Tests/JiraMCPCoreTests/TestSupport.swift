@@ -19,10 +19,14 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
         return _requests
     }
 
-    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+    private func record(_ request: HTTPRequest) {
         lock.lock()
+        defer { lock.unlock() }
         _requests.append(request)
-        lock.unlock()
+    }
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        record(request)
         return try handler(request)
     }
 }
@@ -51,10 +55,10 @@ final class PolicyBox: @unchecked Sendable {
 }
 
 struct MockProvider: JiraClientProvider {
-    let client: JiraClient
+    let jiraClient: JiraClient
     let box: PolicyBox
     func policy() -> AccessPolicy { box.policy }
-    func client() throws -> JiraClient { client }
+    func client() throws -> JiraClient { jiraClient }
     func connectionSummary() -> String { "example.atlassian.net (Jira Cloud)" }
 }
 
