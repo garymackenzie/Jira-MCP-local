@@ -49,6 +49,33 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  macos-clt:
+    name: macOS 26 — build with Command Line Tools only (no Xcode)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$AUTH" fetch -q --tags origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      # Most people who build with ./install.sh only have Apple's Command Line
+      # Tools, which lack some Xcode-only compiler plugins (e.g. SwiftUI macros).
+      - name: Select Command Line Tools
+        run: |
+          sudo xcode-select -s /Library/Developer/CommandLineTools
+          xcode-select -p
+          swift --version
+          xcrun --show-sdk-version
+      - name: Build app
+        run: UNIVERSAL=0 scripts/build-app.sh
+      - name: Smoke test
+        run: scripts/smoke-test.sh dist/JiraMCP.app/Contents/MacOS/JiraMCP
+
   linux:
     name: Linux — core library builds and tests
     runs-on: ubuntu-latest

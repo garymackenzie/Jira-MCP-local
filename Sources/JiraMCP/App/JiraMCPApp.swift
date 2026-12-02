@@ -7,7 +7,9 @@
     /// server itself, so this app doesn't need to be running for Jira to work.
     struct JiraMCPApp: App {
         @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-        @StateObject private var model = AppModel.shared
+        // A shared singleton, so @ObservedObject is enough (and avoids SwiftUI
+        // wrappers that need Xcode-only macro plugins in newer SDKs).
+        @ObservedObject private var model = AppModel.shared
 
         var body: some Scene {
             MenuBarExtra {
@@ -104,7 +106,7 @@
 
         func show(model: AppModel) {
             model.reload()
-            let hosting = NSHostingController(rootView: SettingsView(model: model))
+            let hosting = NSHostingController(rootView: SettingsView(model: model, form: SettingsDraft(config: model.config)))
             if let window {
                 window.contentViewController = hosting
             } else {
