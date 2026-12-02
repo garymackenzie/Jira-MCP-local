@@ -1,0 +1,307 @@
+#if os(macOS)
+    import AppKit
+    import Foundation
+    import JiraMCPCore
+    import ServiceManagement
+
+    enum ConnectionState: Equatable {
+        case notConfigured
+        case unknown
+        case checking
+        case connected(String)
+        case failed(String)
+
+        var menuTitle: String {
+            switch self {
+            case .notConfigured: return "Not set up yet"
+            case .unknown: return "Not checked yet"
+            case .checking: return "Checking connection…"
+            case .connected(let name): return "Connected as \(name)"
+            case .failed: return "Can't connect to Jira"
+            }
+        }
+    }
+
+    /// State and actions shared by the menu and the settings window.
+    @MainActor
+    final class AppModel: ObservableObject {
+        static let shared = AppModel()
+
+        @Published private(set) var config: AppConfig
+        @Published private(set) var hasToken = false
+        @Published private(set) var connection: ConnectionState = .unknown
+        @Published private(set) var claudeDesktopStatus: ClaudeIntegration.Status = .notInstalled
+        @Published private(set) var launchAtLogin = false
+
+        let configStore = ConfigStore()
+        let tokenStore: TokenStore = KeychainTokenStore()
+
+        var executablePath: String { CLI.executablePath }
+
+        var isConfigured: Bool {
+            !config.jiraURL.isEmpty && hasToken
+                && (config.authMethod == .bearer || !config.username.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+
+        var siteHost: String? {
+            (try? JiraURL.normalize(config.jiraURL))?.host
+        }
+
+        var menuBarSymbol: String {
+            guard isConfigured else { return "exclamationmark.triangle" }
+            if case .failed = connection { return "exclamationmark.triangle" }
+            return config.accessMode == .readOnly ? "ticket" : "ticket.fill"
+        }
+
+        private init() {
+            config = ((try? configStore.load()) ?? nil) ?? AppConfig()
+        }
+
+        // MARK: - Lifecycle
+
+        func start() {
+            reload()
+            if isConfigured { Task { await refreshConnection() } }
+        }
+
+        func reload() {
+            config = ((try? configStore.load()) ?? nil) ?? AppConfig()
+            // Reading the token here (rather than first in the server) means
+            // that if macOS asks for Keychain permission after an update, it
+            // asks while the user is looking at the app.
+            hasToken = ((try? tokenStore.readToken()) ?? nil)?.isEmpty == false
+            claudeDesktopStatus = ClaudeIntegration.desktopStatus(executablePath: executablePath)
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            if !isConfigured { connection = .notConfigured }
+        }
+
+        // MARK: - Settings
+
+        enum SaveError: LocalizedError {
+            case message(String)
+            var errorDescription: String? {
+                if case .message(let m) = self { return m }
+                return nil
+            }
+        }
+
+        /// Validates and saves settings. `token` is nil/empty to keep the saved one.
+        func save(_ newConfig: AppConfig, token: String?) throws {
+            var cfg = newConfig
+            let url = try JiraURL.normalize(cfg.jiraURL)
+            cfg.jiraURL = url.absoluteString
+            cfg.username = cfg.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cfg.authMethod == .basic && cfg.username.isEmpty {
+                throw SaveError.message(cfg.deployment == .cloud
+                    ? "Enter the email address you use to log in to Jira."
+                    : "Enter your Jira username.")
+            }
+            let trimmedToken = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmedToken.isEmpty && !hasToken {
+                throw SaveError.message("Paste your API token.")
+            }
+            if !cfg.allowDelete || cfg.accessMode == .readOnly { cfg.allowDelete = false }
+            try configStore.save(cfg)
+            if !trimmedToken.isEmpty { try tokenStore.saveToken(trimmedToken) }
+            reload()
+        }
+
+        /// Tests settings without saving them.
+        func test(_ candidate: AppConfig, token: String?) async -> ConnectionState {
+            let url: URL
+            do { url = try JiraURL.normalize(candidate.jiraURL) } catch { return .failed(error.localizedDescription) }
+            var secret = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if secret.isEmpty { secret = ((try? tokenStore.readToken()) ?? nil) ?? "" }
+            guard !secret.isEmpty else { return .failed("Paste your API token first.") }
+            let settings = ConnectionSettings(
+                baseURL: url, deployment: candidate.deployment, authMethod: candidate.authMethod,
+                username: candidate.username.trimmingCharacters(in: .whitespaces), token: secret)
+            let client = JiraClient(settings: settings, maxAttempts: 1, policy: { .readOnly })
+            do {
+                let me = try await client.myself()
+                let name = me["displayName"]?.stringValue ?? me["name"]?.stringValue ?? "unknown user"
+                return .connected(name)
+            } catch {
+                return .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            }
+        }
+
+        func refreshConnection() async {
+            guard isConfigured else {
+                connection = .notConfigured
+                return
+            }
+            connection = .checking
+            connection = await test(config, token: nil)
+        }
+
+        // MARK: - Access level (from the menu)
+
+        func setAccessMode(_ mode: AccessMode) {
+            guard mode != config.accessMode else { return }
+            if mode == .readWrite {
+                let ok = confirm(
+                    title: "Allow Claude to make changes in Jira?",
+                    message: "Claude will be able to create and edit issues, add comments, change statuses and more, using your Jira account. You can switch back to Read-only at any time.",
+                    confirmTitle: "Allow Changes")
+                guard ok else { objectWillChange.send(); return }
+            }
+            var cfg = config
+            cfg.accessMode = mode
+            if mode == .readOnly { cfg.allowDelete = false }
+            persist(cfg)
+        }
+
+        func setAllowDelete(_ allow: Bool) {
+            guard allow != config.allowDelete else { return }
+            if allow {
+                let ok = confirm(
+                    title: "Allow Claude to delete issues and comments?",
+                    message: "Deleted issues and comments cannot be recovered. Only turn this on if you need it.",
+                    confirmTitle: "Allow Deleting", destructive: true)
+                guard ok else { objectWillChange.send(); return }
+            }
+            var cfg = config
+            cfg.allowDelete = allow && cfg.accessMode == .readWrite
+            persist(cfg)
+        }
+
+        private func persist(_ cfg: AppConfig) {
+            do {
+                try configStore.save(cfg)
+                config = cfg
+            } catch {
+                showError("Couldn't save the setting", error)
+            }
+        }
+
+        // MARK: - Claude integration
+
+        func connectClaudeDesktop() {
+            if case .otherCommand(let command) = claudeDesktopStatus, !command.isEmpty {
+                let ok = confirm(
+                    title: "Replace the existing “jira” server in Claude Desktop?",
+                    message: "Claude Desktop already has a server called “jira” that runs:\n\(command)\n\nReplace it with this app?",
+                    confirmTitle: "Replace")
+                guard ok else { return }
+            }
+            do {
+                try ClaudeIntegration.installInClaudeDesktop(executablePath: executablePath)
+                reload()
+                offerClaudeRestart(message: "Jira MCP has been added to Claude Desktop. Claude Desktop needs to restart to pick it up.")
+            } catch {
+                showError("Couldn't update Claude Desktop's settings", error)
+            }
+        }
+
+        func disconnectClaudeDesktop() {
+            do {
+                try ClaudeIntegration.uninstallFromClaudeDesktop()
+                reload()
+                offerClaudeRestart(message: "Jira MCP has been removed from Claude Desktop.")
+            } catch {
+                showError("Couldn't update Claude Desktop's settings", error)
+            }
+        }
+
+        func copyClaudeCodeCommand() {
+            let command = ClaudeIntegration.claudeCodeCommand(executablePath: executablePath)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            inform(
+                title: "Command copied",
+                message: "Paste it into Terminal and press Return to add Jira to Claude Code:\n\n\(command)")
+        }
+
+        private func offerClaudeRestart(message: String) {
+            let running = !NSRunningApplication.runningApplications(
+                withBundleIdentifier: ClaudeIntegration.claudeDesktopBundleIdentifier
+            ).isEmpty
+            guard running else {
+                inform(title: "Done", message: message + " It will be available next time you open Claude.")
+                return
+            }
+            if confirm(title: "Restart Claude Desktop?", message: message, confirmTitle: "Restart Claude", cancelTitle: "Later") {
+                SystemActions.restartClaudeDesktop()
+            }
+        }
+
+        // MARK: - Other actions
+
+        func setLaunchAtLogin(_ enabled: Bool) {
+            do {
+                if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                showError("Couldn't change the login item", error)
+            }
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+
+        func runSetupCheck() {
+            let path = executablePath
+            Task {
+                let items = await Diagnostics.run(executablePath: path)
+                let problems = items.filter { $0.level == .problem }.count
+                inform(
+                    title: problems == 0 ? "Everything looks good" : "\(problems) problem(s) found",
+                    message: Diagnostics.report(items))
+                await refreshConnection()
+            }
+        }
+
+        func openLogFolder() {
+            let dir = AppPaths.logDirectory()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        }
+
+        func removeCredentials() {
+            guard confirm(
+                title: "Remove saved Jira settings?",
+                message: "This deletes your Jira token from the Keychain and clears the saved settings. Claude will no longer be able to reach Jira until you set it up again.",
+                confirmTitle: "Remove", destructive: true)
+            else { return }
+            do {
+                try tokenStore.deleteToken()
+                try configStore.save(AppConfig())
+                reload()
+            } catch {
+                showError("Couldn't remove the settings", error)
+            }
+        }
+
+        // MARK: - Alerts
+
+        func confirm(
+            title: String, message: String, confirmTitle: String, cancelTitle: String = "Cancel", destructive: Bool = false
+        ) -> Bool {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.alertStyle = destructive ? .critical : .informational
+            let button = alert.addButton(withTitle: confirmTitle)
+            if destructive { button.hasDestructiveAction = true }
+            alert.addButton(withTitle: cancelTitle)
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+
+        func inform(title: String, message: String) {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+
+        func showError(_ title: String, _ error: Error) {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
+        }
+    }
+#endif

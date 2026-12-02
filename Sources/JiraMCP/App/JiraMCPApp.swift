@@ -1,0 +1,127 @@
+#if os(macOS)
+    import AppKit
+    import JiraMCPCore
+    import SwiftUI
+
+    /// The menu bar app. It only manages settings: Claude starts the MCP
+    /// server itself, so this app doesn't need to be running for Jira to work.
+    struct JiraMCPApp: App {
+        @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+        @StateObject private var model = AppModel.shared
+
+        var body: some Scene {
+            MenuBarExtra {
+                MenuContent(model: model)
+            } label: {
+                Image(systemName: model.menuBarSymbol)
+                    .accessibilityLabel("Jira MCP")
+            }
+            .menuBarExtraStyle(.menu)
+        }
+    }
+
+    final class AppDelegate: NSObject, NSApplicationDelegate {
+        func applicationDidFinishLaunching(_ notification: Notification) {
+            Task { @MainActor in
+                SystemActions.offerMoveToApplicationsIfNeeded()
+                let model = AppModel.shared
+                model.start()
+                if !model.isConfigured {
+                    SettingsWindowController.shared.show(model: model)
+                }
+            }
+        }
+
+        /// Opening the app again (e.g. from Finder or Spotlight) shows Settings,
+        /// so users who can't find the menu bar icon still get somewhere.
+        func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+            Task { @MainActor in SettingsWindowController.shared.show(model: AppModel.shared) }
+            return true
+        }
+    }
+
+    struct MenuContent: View {
+        @ObservedObject var model: AppModel
+
+        var body: some View {
+            Text(model.connection.menuTitle)
+            if let host = model.siteHost {
+                Text(host)
+            }
+
+            Divider()
+
+            Picker(
+                "Access",
+                selection: Binding(get: { model.config.accessMode }, set: { model.setAccessMode($0) })
+            ) {
+                Text("Read-only").tag(AccessMode.readOnly)
+                Text("Read & write").tag(AccessMode.readWrite)
+            }
+            .pickerStyle(.inline)
+
+            Toggle(
+                "Allow deleting",
+                isOn: Binding(get: { model.config.effectiveAllowDelete }, set: { model.setAllowDelete($0) })
+            )
+            .disabled(model.config.accessMode == .readOnly)
+
+            Divider()
+
+            Button("Settings…") {
+                SettingsWindowController.shared.show(model: model)
+            }
+            .keyboardShortcut(",")
+
+            switch model.claudeDesktopStatus {
+            case .installed:
+                Button("Connected to Claude Desktop ✓ — Remove…") { model.disconnectClaudeDesktop() }
+            case .otherCommand:
+                Button("Fix Claude Desktop Connection…") { model.connectClaudeDesktop() }
+            default:
+                Button("Connect to Claude Desktop…") { model.connectClaudeDesktop() }
+            }
+            Button("Copy Claude Code Setup Command") { model.copyClaudeCodeCommand() }
+
+            Divider()
+
+            Button("Check Setup…") { model.runSetupCheck() }
+            Button("Open Log Folder") { model.openLogFolder() }
+            Toggle("Open at Login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+
+            Divider()
+
+            Text("Jira MCP \(JiraMCPVersion.current)")
+            Button("Quit Jira MCP") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        }
+    }
+
+    @MainActor
+    final class SettingsWindowController: NSObject, NSWindowDelegate {
+        static let shared = SettingsWindowController()
+        private var window: NSWindow?
+
+        func show(model: AppModel) {
+            model.reload()
+            let hosting = NSHostingController(rootView: SettingsView(model: model))
+            if let window {
+                window.contentViewController = hosting
+            } else {
+                let window = NSWindow(contentViewController: hosting)
+                window.title = "Jira MCP Settings"
+                window.styleMask = [.titled, .closable, .miniaturizable]
+                window.isReleasedWhenClosed = false
+                window.delegate = self
+                window.center()
+                self.window = window
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window?.makeKeyAndOrderFront(nil)
+        }
+
+        func close() {
+            window?.close()
+        }
+    }
+#endif
