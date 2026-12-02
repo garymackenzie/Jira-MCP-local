@@ -4,6 +4,9 @@
 
 - Fix building with only Apple's Command Line Tools (no Xcode) on the newest macOS SDKs, where `./install.sh` failed with "external macro implementation type 'SwiftUIMacros.StateMacro' could not be found".
 - CI now also builds with Command Line Tools only on the newest macOS.
+- `CODESIGN_IDENTITY` can name a free self-signed certificate, so locally built apps keep the same identity and macOS stops asking for Keychain access after each rebuild.
+- README: how to open the downloaded app from Terminal, and the right-click shortcut on older macOS.
+- Releases run in a protected `release` GitHub environment.
 
 ## 1.0.0
 
