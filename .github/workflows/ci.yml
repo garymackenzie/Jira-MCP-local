@@ -71,3 +71,36 @@ jobs:
       - run: swift build
       - run: swift test
       - run: scripts/smoke-test.sh
+
+  ui-screenshot:
+    name: macOS — first-run UI screenshot
+    runs-on: macos-15
+    needs: macos
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$AUTH" fetch -q origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - name: Build and install app
+        run: |
+          UNIVERSAL=0 scripts/build-app.sh
+          mkdir -p ~/Applications
+          ditto dist/JiraMCP.app ~/Applications/JiraMCP.app
+      - name: Launch and capture
+        run: |
+          mkdir -p shots
+          open ~/Applications/JiraMCP.app
+          sleep 12
+          screencapture -x shots/first-run.png
+          osascript -e 'tell application id "local.jiramcp.JiraMCP" to quit' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: shots/
