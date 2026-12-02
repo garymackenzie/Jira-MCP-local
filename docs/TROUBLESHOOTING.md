@@ -61,6 +61,22 @@ That's the default. Choose **Read & write** in the menu bar. There's no need to 
 
 Click **Always Allow**, not just **Allow**. If you rebuilt or updated the app, macOS asks once for the new version.
 
+That's because builds without an Apple Developer certificate are signed "ad hoc", so every build looks like a new app to macOS. If you build from source, a free self-signed certificate stops this:
+
+1. Open **Keychain Access** and choose **Keychain Access → Certificate Assistant → Create a Certificate…** from the menu bar.
+2. Name it `Jira MCP Local`, set **Identity Type** to **Self Signed Root** and **Certificate Type** to **Code Signing**, then click **Create**.
+3. Build with it:
+
+   ```bash
+   CODESIGN_IDENTITY="Jira MCP Local" ./install.sh
+   ```
+
+   The first time, macOS asks whether `codesign` may use the certificate's key. Click **Always Allow**.
+
+4. When Jira MCP next asks for Keychain access, click **Always Allow**. Later builds signed with the same certificate won't ask again.
+
+A self-signed certificate doesn't stop the "Apple cannot check it" warning on other Macs. Only a Developer ID certificate from the paid Apple Developer Program does that.
+
 ### "Jira MCP has not been set up yet"
 
 Claude started the server, but no settings were found. Open **Settings…** from the menu bar and save your details.

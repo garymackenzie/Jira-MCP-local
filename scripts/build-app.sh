@@ -3,9 +3,14 @@
 # Builds dist/JiraMCP.app (and a zip of it) from source.
 #
 # Environment (all optional):
-#   CODESIGN_IDENTITY  "Developer ID Application: Name (TEAMID)". Without it the
-#                      app is ad-hoc signed, which is fine for apps you build
-#                      yourself.
+#   CODESIGN_IDENTITY  Name of a code-signing certificate in your keychain:
+#                      - "Developer ID Application: Name (TEAMID)" for a release
+#                        that Gatekeeper accepts (paid Apple Developer Program);
+#                      - or a free self-signed certificate (e.g. "Jira MCP Local"),
+#                        which keeps the app's identity stable between builds so
+#                        Keychain "Always Allow" survives updates.
+#                      Without it the app is ad-hoc signed, which is fine for
+#                      apps you build yourself.
 #   NOTARY_PROFILE     notarytool keychain profile; if set (with a Developer ID
 #                      identity) the app is notarized and stapled.
 #   UNIVERSAL          1 = build for Apple silicon + Intel (needs full Xcode),
@@ -91,8 +96,20 @@ rm -rf "$ICON_WORK"
 
 # --- Sign ---------------------------------------------------------------------
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  echo "==> Signing with $CODESIGN_IDENTITY"
-  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  # No -v: self-signed certificates are listed as "not trusted" but sign fine.
+  if ! security find-identity -p codesigning | grep -qF "\"$CODESIGN_IDENTITY\""; then
+    echo "error: no code-signing certificate named \"$CODESIGN_IDENTITY\" in your keychain." >&2
+    echo "       Check the name with: security find-identity -p codesigning" >&2
+    exit 1
+  fi
+  if [[ "$CODESIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+    echo "==> Signing with $CODESIGN_IDENTITY (hardened runtime, secure timestamp)"
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  else
+    # Apple's timestamp service only accepts Apple-issued certificates.
+    echo "==> Signing with self-signed certificate \"$CODESIGN_IDENTITY\""
+    codesign --force --options runtime --timestamp=none --sign "$CODESIGN_IDENTITY" "$APP"
+  fi
 else
   echo "==> Ad-hoc signing (set CODESIGN_IDENTITY for Developer ID signing)"
   codesign --force --sign - "$APP"
@@ -102,7 +119,7 @@ codesign --verify --strict "$APP"
 # --- Notarize (optional) --------------------------------------------------------
 ZIP="$DIST/$APP_NAME-$VERSION.zip"
 rm -f "$ZIP"
-if [[ -n "${NOTARY_PROFILE:-}" && -n "${CODESIGN_IDENTITY:-}" ]]; then
+if [[ -n "${NOTARY_PROFILE:-}" && "${CODESIGN_IDENTITY:-}" == "Developer ID Application:"* ]]; then
   echo "==> Notarizing"
   ditto -c -k --keepParent "$APP" "$ZIP"
   xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait

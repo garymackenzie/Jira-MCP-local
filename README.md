@@ -40,6 +40,8 @@ You need **macOS 13 (Ventura) or later**.
    If macOS says the app *"can't be opened because Apple cannot check it"*, that's because it isn't signed with an Apple Developer certificate:
    - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the message about JiraMCP. Then confirm.
    - You only need to do this once.
+   - Or, in **Terminal**: `xattr -dr com.apple.quarantine /Applications/JiraMCP.app`, then open the app again.
+   - On macOS 14 and earlier you can instead right-click the app, choose **Open**, then click **Open**. (macOS 15 removed this shortcut.)
 
 ### Option B: Build it yourself (one command)
 

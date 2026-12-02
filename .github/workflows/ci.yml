@@ -48,6 +48,26 @@ jobs:
           name: JiraMCP-app
           path: dist/*.zip
           if-no-files-found: error
+      - name: Build app bundle signed with a self-signed certificate
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/selfsigned"; mkdir -p "$WORK"; cd "$WORK"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=Jira MCP CI Self-Signed" \
+            -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" \
+            -keyout key.pem -out cert.pem
+          openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci \
+            || openssl pkcs12 -export -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci
+          KC="$WORK/ci.keychain-db"
+          security create-keychain -p ci "$KC"
+          security unlock-keychain -p ci "$KC"
+          security import cert.p12 -P ci -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k ci "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          cd "$GITHUB_WORKSPACE"
+          CODESIGN_IDENTITY="Jira MCP CI Self-Signed" scripts/build-app.sh
+          codesign -dvv dist/JiraMCP.app 2>&1 | grep -E "Authority|Identifier|flags"
+          codesign -d -r- dist/JiraMCP.app
+          dist/JiraMCP.app/Contents/MacOS/JiraMCP --version
 
   macos-clt:
     name: macOS 26 — build with Command Line Tools only (no Xcode)
