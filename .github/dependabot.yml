@@ -9,12 +9,6 @@ updates:
     commit-message:
       prefix: ci
 
-  # Container images. Dependabot's docker ecosystem reads Dockerfiles and
-  # similar manifests; the Swift image digest pinned under `container:` in
-  # .github/workflows/ci.yml may still need updating by hand.
-  - package-ecosystem: docker
-    directory: /
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: ci
+# No docker entry: the repository has no Dockerfile, so that updater fails.
+# The Swift image digest pinned under `container:` in
+# .github/workflows/ci.yml is updated by hand.
