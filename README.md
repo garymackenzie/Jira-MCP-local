@@ -146,6 +146,8 @@ How the setting is enforced:
 
 The icon is an outline 🎫 in read-only mode and filled in read & write mode. It shows a ⚠️ if Jira MCP isn't set up or can't connect.
 
+The icon pulses while Claude is using Jira (any request in the last two minutes). The menu shows when the last request was, and **Recent Requests** lists the last 10 with the tool used.
+
 ## Updating
 
 Jira MCP looks for a new version once a day. When there is one it asks whether to install it; click **Install and Restart**, and afterwards let it restart Claude Desktop so Claude uses the new version too. You can also choose **Check for Updates…** from the menu bar icon at any time, or turn off **Check for Updates Automatically** there.

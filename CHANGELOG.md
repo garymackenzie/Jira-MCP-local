@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- The menu bar icon pulses while Claude is using Jira (a tool call in the last two minutes), and the menu shows when the last request was, with a **Recent Requests** list of the last 10 tool calls (time, tool, and whether it failed).
+
 ## 1.2.0
 
 - The menu bar app can update itself. It looks for a new release on GitHub once a day (and from **Check for Updates…** in the menu), asks before installing, verifies the download, replaces the app and restarts. **Check for Updates Automatically** in the menu turns the daily check off. The MCP server still connects only to your Jira site. Details in [docs/SECURITY.md](docs/SECURITY.md#updates).

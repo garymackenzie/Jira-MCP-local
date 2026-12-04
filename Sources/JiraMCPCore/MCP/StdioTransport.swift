@@ -46,7 +46,7 @@ public enum StdioServerRunner {
     public static func run(provider: JiraClientProvider = DefaultClientProvider(), registry: ToolRegistry = .standard) -> Never {
         signal(SIGPIPE, SIG_IGN)
         let writer = StdoutWriter()
-        let server = MCPServer(registry: registry, provider: provider, send: { writer.write($0) })
+        let server = MCPServer(registry: registry, provider: provider, activity: ActivityLog(), send: { writer.write($0) })
 
         // Watch for settings changes made in the menu bar app.
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
