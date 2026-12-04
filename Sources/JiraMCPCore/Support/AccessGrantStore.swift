@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
 #if canImport(Security)
     import Security
 #endif
@@ -175,16 +181,40 @@ public struct FileAccessGrantStore: AccessGrantStore {
     }
 }
 
+/// Identifies one version of a file: its inode and status-change time
+/// (ctime). Unlike the modification time, ctime can't be set back by an
+/// ordinary process, so a changed file always gets a new stamp.
+struct FileStamp: Equatable, Sendable {
+    let inode: UInt64
+    let seconds: Int
+    let nanoseconds: Int
+
+    init?(path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        inode = UInt64(info.st_ino)
+        #if canImport(Darwin)
+            seconds = Int(info.st_ctimespec.tv_sec)
+            nanoseconds = Int(info.st_ctimespec.tv_nsec)
+        #else
+            seconds = Int(info.st_ctim.tv_sec)
+            nanoseconds = Int(info.st_ctim.tv_nsec)
+        #endif
+    }
+}
+
 /// Caches the grant read by a `ConfigStore`, keyed on the config file's
-/// modification date. `policy()` runs for every request and every couple of
-/// seconds, and this avoids a Keychain round trip each time.
+/// `FileStamp`. `policy()` runs for every request and every couple of
+/// seconds; this avoids a Keychain round trip each time while the config
+/// file is unchanged.
 ///
-/// Staleness can only err towards less access: the app always rewrites
-/// `config.json` when it changes the grant (so the key changes), and if the
-/// config asks for less than a stale cached grant, the config wins anyway.
+/// Any change to `config.json` (including the app's own saves, which always
+/// rewrite it when the grant changes) invalidates the entry, and entries
+/// expire after `maxAge` regardless. If the config asks for less than a
+/// cached grant, the config wins anyway.
 final class AccessGrantCache: @unchecked Sendable {
     private struct Entry {
-        let configModified: Date
+        let stamp: FileStamp
         let grant: AccessGrant
         let readAt: Date
     }
@@ -194,20 +224,19 @@ final class AccessGrantCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entry: Entry?
 
-    func value(configModified: Date?, now: Date = Date()) -> AccessGrant? {
-        guard let configModified else { return nil }
+    func value(for stamp: FileStamp?, now: Date = Date()) -> AccessGrant? {
+        guard let stamp else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        guard let entry, entry.configModified == configModified, now.timeIntervalSince(entry.readAt) < Self.maxAge,
-            now >= entry.readAt
+        guard let entry, entry.stamp == stamp, now >= entry.readAt, now.timeIntervalSince(entry.readAt) < Self.maxAge
         else { return nil }
         return entry.grant
     }
 
-    func store(_ grant: AccessGrant, configModified: Date?, now: Date = Date()) {
+    func store(_ grant: AccessGrant, for stamp: FileStamp?, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
-        entry = configModified.map { Entry(configModified: $0, grant: grant, readAt: now) }
+        entry = stamp.map { Entry(stamp: $0, grant: grant, readAt: now) }
     }
 
     func invalidate() {

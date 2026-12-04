@@ -196,11 +196,11 @@ public struct ConfigStore: Sendable {
     /// level is the weaker of the file and the grant; the grant is only
     /// consulted when the file asks for more than read-only.
     public func load() throws -> AppConfig? {
-        let modified = modificationDate()
+        let stamp = FileStamp(path: fileURL.path)
         guard var config = try loadUnverified() else { return nil }
         let requested = AccessGrant(config: config)
         guard requested > .readOnly else { return config }
-        let allowed = min(requested, grantedAccess(configModified: modified))
+        let allowed = min(requested, grantedAccess(stamp: stamp))
         if !allowed.allowsWrite { config.accessMode = .readOnly }
         if !allowed.allowsDelete { config.allowDelete = false }
         return config
@@ -209,14 +209,14 @@ public struct ConfigStore: Sendable {
     /// The confirmed access level. Never throws: a missing or unreadable
     /// grant means read-only.
     public func grantedAccess() -> AccessGrant {
-        grantedAccess(configModified: modificationDate())
+        grantedAccess(stamp: FileStamp(path: fileURL.path))
     }
 
-    private func grantedAccess(configModified: Date?) -> AccessGrant {
-        if let cached = grantCache.value(configModified: configModified) { return cached }
+    private func grantedAccess(stamp: FileStamp?) -> AccessGrant {
+        if let cached = grantCache.value(for: stamp) { return cached }
         var grant = AccessGrant.readOnly
         if let saved = try? grantStore.readGrant() { grant = saved }
-        grantCache.store(grant, configModified: configModified)
+        grantCache.store(grant, for: stamp)
         return grant
     }
 
