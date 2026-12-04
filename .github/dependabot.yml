@@ -1,0 +1,20 @@
+# Keeps the pinned versions in the workflows up to date with pull requests.
+version: 2
+updates:
+  # Actions pinned by commit SHA in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+
+  # Container images. Dependabot's docker ecosystem reads Dockerfiles and
+  # similar manifests; the Swift image digest pinned under `container:` in
+  # .github/workflows/ci.yml may still need updating by hand.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci

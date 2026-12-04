@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 **After updating:** if you had chosen "Read & write" (or "Allow deleting"), Jira MCP goes back to Read-only until you choose it again from the menu bar icon or run `JiraMCP setup`. This is the new Keychain grant described below.
 
