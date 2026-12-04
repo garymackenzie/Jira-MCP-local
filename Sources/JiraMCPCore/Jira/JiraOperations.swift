@@ -276,4 +276,3 @@ enum JiraTimestampParser {
         return base.addingTimeInterval(fraction - TimeInterval(offset))
     }
 }
-}
