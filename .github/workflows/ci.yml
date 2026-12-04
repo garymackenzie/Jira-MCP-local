@@ -1,12 +1,24 @@
 name: CI
 
+# push: main, tags, and the claude/* working branches (often pushed without
+# a PR, so they would otherwise go untested). Every other branch is tested
+# through its pull request. A claude/* branch with an open PR still runs twice
+# (push + pull_request); that is accepted to keep PR-less branches covered.
 on:
   push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Cancel superseded runs for the same PR / ref. Runs on main are not
+# cancelled, so every commit on main gets a complete result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   macos:
@@ -43,7 +55,7 @@ jobs:
           dist/JiraMCP.app/Contents/MacOS/JiraMCP --version
           scripts/smoke-test.sh dist/JiraMCP.app/Contents/MacOS/JiraMCP
           lipo -info dist/JiraMCP.app/Contents/MacOS/JiraMCP
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: JiraMCP-app
           path: dist/*.zip
@@ -60,7 +72,8 @@ jobs:
           KC="$WORK/ci.keychain-db"
           security create-keychain -p ci "$KC"
           security unlock-keychain -p ci "$KC"
-          security import cert.p12 -P ci -A -t cert -f pkcs12 -k "$KC"
+          # Same import as the release workflow: only codesign may use the key.
+          security import cert.p12 -P ci -T /usr/bin/codesign -t cert -f pkcs12 -k "$KC"
           security set-key-partition-list -S apple-tool:,apple: -k ci "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           cd "$GITHUB_WORKSPACE"
@@ -100,7 +113,9 @@ jobs:
     name: Linux — core library builds and tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: swift:6.0
+    # swift:6.0 (= 6.0.3) pinned by digest; update the digest to pick up
+    # rebuilt images (e.g. via Dependabot's docker ecosystem).
+    container: swift:6.0.3@sha256:646507d024af87c2539365aefdcf55ec045ea8b3dc53d05d468fe1908fe7f7c3
     steps:
       # This repository uses Git's SHA-256 object format, which
       # actions/checkout doesn't support yet, so check out with plain git.
@@ -147,7 +162,7 @@ jobs:
           sleep 12
           screencapture -x shots/first-run.png
           osascript -e 'tell application id "local.jiramcp.JiraMCP" to quit' || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-screenshots
           path: shots/
