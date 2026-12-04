@@ -171,39 +171,6 @@ jobs:
             sleep 0.4
           done
           osascript -e 'tell application id "local.jiramcp.JiraMCP" to quit' || true
-      # TEMPORARY diagnostic: describes the pulsing icon in the job log.
-      - name: Describe the pulsing icon
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" -q install pillow
-          "$RUNNER_TEMP/venv/bin/python" - <<'PY'
-          from PIL import Image, ImageChops
-          names = ["first-run"] + [f"in-use-{i}" for i in range(1, 7)]
-          frames = [Image.open(f"shots/{n}.png").convert("L") for n in names]
-          w, h = frames[0].size
-          strip = int(h * 0.04)
-          print("screen", w, h, "strip", strip)
-          crops = [f.crop((w // 2, 0, w, strip)) for f in frames]
-          lo = crops[1]; hi = crops[1]
-          for c in crops[2:]:
-              lo = ImageChops.darker(lo, c); hi = ImageChops.lighter(hi, c)
-          diff = ImageChops.difference(hi, lo).point(lambda v: 255 if v > 25 else 0)
-          box = diff.getbbox()
-          print("changing region among in-use frames:", box)
-          d0 = ImageChops.difference(crops[0], crops[1]).point(lambda v: 255 if v > 25 else 0)
-          print("first-run vs in-use-1 changed region:", d0.getbbox())
-          if box:
-              x0, y0, x1, y1 = box
-              pad = 6
-              region = (max(0, x0 - pad), 0, min(w - w // 2, x1 + pad), strip)
-              ramp = " .:-=+*#%@"
-              for n, c in zip(names, crops):
-                  r = c.crop(region)
-                  bg = r.getpixel((0, 0))
-                  print("==", n, "size", r.size, "bg", bg, "extreme", r.getextrema())
-                  for y in range(r.size[1]):
-                      print("".join(ramp[min(9, abs(r.getpixel((x, y)) - bg) * 10 // 256 * 1)] if True else "" for x in range(r.size[0])))
-          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-screenshots
