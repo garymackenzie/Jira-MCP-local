@@ -16,7 +16,7 @@ public final class DefaultClientProvider: JiraClientProvider, @unchecked Sendabl
     private let lock = NSLock()
     private var cached: (ConnectionSettings, JiraClient)?
 
-    public init(resolver: SettingsResolver = SettingsResolver(), transport: HTTPTransport = URLSessionTransport()) {
+    public init(resolver: SettingsResolver = SettingsResolver(), transport: HTTPTransport = URLSessionTransport.shared) {
         self.resolver = resolver
         self.transport = transport
     }

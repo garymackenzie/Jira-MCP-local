@@ -51,6 +51,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let delegate: TransportSessionDelegate
 
+    /// Process-wide transport used by default. Sharing one session lets
+    /// connections be reused and avoids creating (and leaking, until
+    /// invalidation) a session per client. Being a `static let`, it lives for
+    /// the whole process, so its `deinit` (and `finishTasksAndInvalidate`)
+    /// never runs: in-flight requests are never cut off by a client going
+    /// away. Requests are independent (each has its own per-task state), so
+    /// sharing is safe across clients and threads.
+    public static let shared = URLSessionTransport()
+
     public init(timeout: TimeInterval = 30) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout

@@ -19,7 +19,10 @@ public struct JiraError: Error, LocalizedError, Equatable {
 }
 
 /// Thin, policy-enforcing client for the Jira REST API.
-public final class JiraClient: @unchecked Sendable {
+///
+/// Checked `Sendable`: every stored property is an immutable, `Sendable`
+/// value (`ConnectionSettings`, a `Sendable` transport, `@Sendable` closures).
+public final class JiraClient: Sendable {
     public let settings: ConnectionSettings
     private let transport: HTTPTransport
     private let policy: @Sendable () -> AccessPolicy
@@ -30,7 +33,7 @@ public final class JiraClient: @unchecked Sendable {
 
     public init(
         settings: ConnectionSettings,
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = URLSessionTransport.shared,
         maxAttempts: Int = 3,
         sleep: @escaping @Sendable (Double) async -> Void = { seconds in
             try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
@@ -229,7 +232,9 @@ public final class JiraClient: @unchecked Sendable {
                 response = try await transport.send(request)
             } catch {
                 if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-                Log.shared.warning("\(method) \(logPath) failed: \(error.localizedDescription)")
+                // Coarse reason only: an error's localized description can
+                // contain the full request URL (with the query string).
+                Log.shared.warning("\(method) \(logPath) failed: \(Self.transportFailureReason(error))")
                 if idempotent && attempt < maxAttempts {
                     await sleep(Double(attempt))
                     try Task.checkCancellation()
@@ -370,6 +375,16 @@ public final class JiraClient: @unchecked Sendable {
             hint = "Jira returned HTTP \(status)."
         }
         return JiraError(status: status, message: hint + detailText)
+    }
+
+    /// A content-free description of a transport failure for the log: the
+    /// `URLError` code, or the error's type name. Never the error's message,
+    /// which may include the URL.
+    static func transportFailureReason(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            return "URLError \(urlError.code.rawValue)"
+        }
+        return String(describing: type(of: error))
     }
 
     static func networkError(_ error: Error, baseURL: URL) -> JiraError {

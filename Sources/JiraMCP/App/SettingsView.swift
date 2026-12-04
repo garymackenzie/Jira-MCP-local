@@ -42,55 +42,14 @@
             self.form = form
         }
 
-        private var url: String {
-            get { form.url }
-            nonmutating set { form.url = newValue }
-        }
-        private var deployment: Deployment {
-            get { form.deployment }
-            nonmutating set { form.deployment = newValue }
-        }
-        private var authMethod: AuthMethod {
-            get { form.authMethod }
-            nonmutating set { form.authMethod = newValue }
-        }
-        private var username: String {
-            get { form.username }
-            nonmutating set { form.username = newValue }
-        }
-        private var token: String {
-            get { form.token }
-            nonmutating set { form.token = newValue }
-        }
-        private var accessMode: AccessMode {
-            get { form.accessMode }
-            nonmutating set { form.accessMode = newValue }
-        }
-        private var allowDelete: Bool {
-            get { form.allowDelete }
-            nonmutating set { form.allowDelete = newValue }
-        }
-        private var deploymentChosenByUser: Bool {
-            get { form.deploymentChosenByUser }
-            nonmutating set { form.deploymentChosenByUser = newValue }
-        }
-        private var busy: Bool {
-            get { form.busy }
-            nonmutating set { form.busy = newValue }
-        }
-        private var status: ConnectionState? {
-            get { form.status }
-            nonmutating set { form.status = newValue }
-        }
-
-        private var normalizedURL: URL? { try? JiraURL.normalize(url) }
+        private var normalizedURL: URL? { try? JiraURL.normalize(form.url) }
 
         private var draft: AppConfig {
             AppConfig(
-                jiraURL: url, deployment: deployment,
-                authMethod: deployment == .cloud ? .basic : authMethod,
-                username: username, accessMode: accessMode,
-                allowDelete: accessMode == .readWrite && allowDelete)
+                jiraURL: form.url, deployment: form.deployment,
+                authMethod: form.deployment == .cloud ? .basic : form.authMethod,
+                username: form.username, accessMode: form.accessMode,
+                allowDelete: form.accessMode == .readWrite && form.allowDelete)
         }
 
         var body: some View {
@@ -109,9 +68,9 @@
                     .padding(.vertical, 12)
             }
             .frame(minWidth: 560, idealWidth: 580, maxWidth: 900, minHeight: 420, idealHeight: 700, maxHeight: .infinity)
-            .onChange(of: url) { newValue in
-                guard !deploymentChosenByUser, let u = try? JiraURL.normalize(newValue) else { return }
-                deployment = JiraURL.guessDeployment(for: u)
+            .onChange(of: form.url) { newValue in
+                guard !form.deploymentChosenByUser, let u = try? JiraURL.normalize(newValue) else { return }
+                form.deployment = JiraURL.guessDeployment(for: u)
             }
         }
 
@@ -121,7 +80,7 @@
             Section {
                 TextField("Jira address", text: $form.url, prompt: Text("https://your-company.atlassian.net"))
                     .disableAutocorrection(true)
-                Picker("Jira type", selection: Binding(get: { deployment }, set: { deployment = $0; deploymentChosenByUser = true })) {
+                Picker("Jira type", selection: Binding(get: { form.deployment }, set: { form.deployment = $0; form.deploymentChosenByUser = true })) {
                     Text("Cloud").tag(Deployment.cloud)
                     Text("Server / Data Center").tag(Deployment.dataCenter)
                 }
@@ -129,7 +88,7 @@
             } header: {
                 Text("1. Your Jira site")
             } footer: {
-                Text(deployment == .cloud
+                Text(form.deployment == .cloud
                     ? "Jira Cloud addresses end in .atlassian.net. You can paste the address of any Jira page."
                     : "Your company's own Jira server, e.g. https://jira.example.com.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -139,7 +98,7 @@
         @ViewBuilder
         private var signInSection: some View {
             Section {
-                if deployment == .cloud {
+                if form.deployment == .cloud {
                     TextField("Email", text: $form.username, prompt: Text("you@example.com"))
                         .textContentType(.username)
                         .disableAutocorrection(true)
@@ -148,7 +107,7 @@
                         Text("Personal access token").tag(AuthMethod.bearer)
                         Text("Username + password").tag(AuthMethod.basic)
                     }
-                    if authMethod == .basic {
+                    if form.authMethod == .basic {
                         TextField("Username", text: $form.username)
                             .textContentType(.username)
                             .disableAutocorrection(true)
@@ -158,10 +117,10 @@
                     tokenLabel, text: $form.token,
                     prompt: Text(model.hasToken ? "Saved in Keychain — leave empty to keep it" : "Paste it here"))
                 HStack {
-                    Button(deployment == .cloud ? "Create an API Token…" : "Create a Personal Access Token…") {
-                        NSWorkspace.shared.open(JiraURL.tokenCreationPage(for: normalizedURL, deployment: deployment))
+                    Button(form.deployment == .cloud ? "Create an API Token…" : "Create a Personal Access Token…") {
+                        NSWorkspace.shared.open(JiraURL.tokenCreationPage(for: normalizedURL, deployment: form.deployment))
                     }
-                    .disabled(deployment == .dataCenter && normalizedURL == nil)
+                    .disabled(form.deployment == .dataCenter && normalizedURL == nil)
                     Spacer()
                     if model.hasToken {
                         Button("Remove Saved Token…") {
@@ -178,15 +137,15 @@
         }
 
         private var tokenLabel: String {
-            if deployment == .cloud { return "API token" }
-            return authMethod == .bearer ? "Personal access token" : "Password"
+            if form.deployment == .cloud { return "API token" }
+            return form.authMethod == .bearer ? "Personal access token" : "Password"
         }
 
         private var signInHelp: String {
-            if deployment == .cloud {
+            if form.deployment == .cloud {
                 return "Click “Create an API Token…”, choose “Create API token” (not the “with scopes” option), give it a name, then copy it and paste it above. Use the email address you log in to Jira with. The token is stored securely in your macOS Keychain."
             }
-            if authMethod == .bearer {
+            if form.authMethod == .bearer {
                 return "In Jira, open your profile → Personal Access Tokens → Create token, then paste it above. Personal access tokens need Jira 8.14 or later. The token is stored securely in your macOS Keychain."
             }
             return "Use this only if your Jira doesn't support personal access tokens. The password is stored securely in your macOS Keychain."
@@ -200,11 +159,11 @@
                 }
                 .pickerStyle(.radioGroup)
                 Toggle("Also allow deleting issues and comments", isOn: $form.allowDelete)
-                    .disabled(accessMode == .readOnly)
+                    .disabled(form.accessMode == .readOnly)
             } header: {
                 Text("3. What Claude may do")
             } footer: {
-                Text(accessMode == .readOnly
+                Text(form.accessMode == .readOnly
                     ? "Claude can search and read anything your account can see, but cannot change anything. You can switch this from the menu bar at any time."
                     : "Claude can create and edit issues, comment, change status, assign and log work as you. Jira's own permissions still apply.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -254,20 +213,20 @@
                 statusView
                 Spacer()
                 Button("Test Connection") { Task { await runTest() } }
-                    .disabled(busy)
+                    .disabled(form.busy)
                 Button("Save") { Task { await saveAndTest() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy)
+                    .disabled(form.busy)
             }
         }
 
         @ViewBuilder
         private var statusView: some View {
-            if busy {
+            if form.busy {
                 ProgressView().controlSize(.small)
                 Text("Checking…").foregroundStyle(.secondary)
             } else {
-                switch status ?? .unknown {
+                switch form.status ?? .unknown {
                 case .connected(let name):
                     Label("Connected as \(name)", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -287,27 +246,29 @@
         // MARK: - Actions
 
         private func runTest() async {
-            busy = true
-            status = await model.test(draft, token: token)
-            busy = false
+            form.busy = true
+            form.status = await model.test(draft, token: form.token)
+            form.busy = false
         }
 
         private func saveAndTest() async {
             do {
-                try model.save(draft, token: token)
+                try model.save(draft, token: form.token)
             } catch AppModel.SaveError.cancelled {
                 // The user declined a confirmation (e.g. plain http://): keep the form as is.
                 return
             } catch {
-                status = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                form.status = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 return
             }
-            token = ""
-            busy = true
+            form.token = ""
+            form.busy = true
             let result = await model.test(model.config, token: nil)
-            status = result
-            busy = false
-            await model.refreshConnection()
+            form.status = result
+            form.busy = false
+            // `result` is a test of exactly the saved settings: reuse it for
+            // the menu's connection state rather than asking Jira again.
+            model.recordConnectionResult(result)
 
             if case .connected = result, model.claudeDesktopStatus == .notInstalled,
                 FileManager.default.fileExists(atPath: ClaudeIntegration.desktopConfigURL().deletingLastPathComponent().path)

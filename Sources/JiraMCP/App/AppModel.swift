@@ -169,6 +169,13 @@
             connection = await test(config, token: nil)
         }
 
+        /// Records the outcome of a test of the *saved* settings (e.g. the one
+        /// the settings window runs right after saving), so the menu's
+        /// connection state is updated without a second request to Jira.
+        func recordConnectionResult(_ result: ConnectionState) {
+            connection = isConfigured ? result : .notConfigured
+        }
+
         // MARK: - Access level (from the menu)
 
         func setAccessMode(_ mode: AccessMode) {

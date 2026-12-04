@@ -180,19 +180,100 @@ extension JiraClient {
         return key
     }
 
-    /// Converts ISO-8601 input into the timestamp format Jira expects
-    /// (`2024-01-31T09:00:00.000+0000`). Unparseable input is passed through.
-    static func jiraTimestamp(_ input: String) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = iso.date(from: input) ?? isoFrac.date(from: input)
-        guard let date else { return input }
-        let out = DateFormatter()
-        out.locale = Locale(identifier: "en_US_POSIX")
-        out.timeZone = TimeZone(identifier: "UTC")
-        out.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-        return out.string(from: date)
+    /// Formats a date the way Jira expects worklog timestamps
+    /// (`2024-01-31T09:00:00.000+0000`, always in UTC).
+    static func jiraTimestamp(_ date: Date) -> String {
+        // Whole milliseconds since the epoch, floored, so the seconds and
+        // millisecond parts are consistent with each other.
+        let millis = Int64((date.timeIntervalSince1970 * 1000).rounded(.down))
+        var seconds = millis / 1000
+        var ms = millis % 1000
+        if ms < 0 {
+            ms += 1000
+            seconds -= 1
+        }
+        let c = JiraTimestampParser.utcCalendar.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        func pad(_ n: Int?, _ width: Int) -> String {
+            let s = String(n ?? 0)
+            return String(repeating: "0", count: max(0, width - s.count)) + s
+        }
+        return "\(pad(c.year, 4))-\(pad(c.month, 2))-\(pad(c.day, 2))T\(pad(c.hour, 2)):\(pad(c.minute, 2)):\(pad(c.second, 2))"
+            + ".\(pad(Int(ms), 3))+0000"
     }
+
+    /// Converts ISO-8601 input into the timestamp format Jira expects
+    /// (`2024-01-31T09:00:00.000+0000`).
+    ///
+    /// Accepts `2024-05-01T09:00:00Z`, `…+02:00` / `…+0200`, optional
+    /// fractional seconds, optional seconds, a space instead of `T`, a
+    /// zone-less date-time (taken as UTC) and a bare date (00:00 UTC).
+    /// Anything else throws, so Claude can correct the value instead of
+    /// getting a generic HTTP 400 from Jira.
+    static func jiraTimestamp(_ input: String) throws -> String {
+        guard let date = JiraTimestampParser.parse(input.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw ToolArgumentError(
+                "“\(input)” is not a recognised date/time. Use ISO 8601, e.g. 2024-05-01T09:00:00Z, "
+                    + "2024-05-01T09:00:00+02:00, 2024-05-01T09:00:00 (UTC) or 2024-05-01 (midnight UTC).")
+        }
+        return jiraTimestamp(date)
+    }
+}
+
+/// Strict, formatter-free ISO 8601 parsing (behaves identically on macOS and
+/// Linux Foundation, which differ in how leniently their formatters parse).
+enum JiraTimestampParser {
+    static let utcCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
+
+    // 1-3 date, 4-6 time (seconds optional), 7 fraction, 8 zone.
+    private static let pattern = try! NSRegularExpression(
+        pattern: #"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$"#)
+
+    static func parse(_ input: String) -> Date? {
+        let ns = input as NSString
+        guard let m = pattern.firstMatch(in: input, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        func group(_ n: Int) -> String? {
+            let r = m.range(at: n)
+            return r.location == NSNotFound ? nil : ns.substring(with: r)
+        }
+        func number(_ n: Int) -> Int? { group(n).flatMap { Int($0) } }
+
+        guard let year = number(1), let month = number(2), let day = number(3) else { return nil }
+        let hour = number(4) ?? 0
+        let minute = number(5) ?? 0
+        let second = number(6) ?? 0
+        guard (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute),
+            (0...59).contains(second)
+        else { return nil }
+
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = day
+        components.hour = hour
+        components.minute = minute
+        components.second = second
+        guard let base = utcCalendar.date(from: components) else { return nil }
+        // Reject dates the calendar silently rolls over (e.g. 2024-02-31).
+        let check = utcCalendar.dateComponents([.year, .month, .day], from: base)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
+
+        var offset = 0
+        if let zone = group(8), zone != "Z", zone != "z" {
+            let sign = zone.hasPrefix("-") ? -1 : 1
+            let digits = zone.dropFirst().filter { $0 != ":" }
+            guard let hh = Int(digits.prefix(2)), let mm = digits.count > 2 ? Int(digits.dropFirst(2)) : 0,
+                hh <= 18, mm <= 59
+            else { return nil }
+            offset = sign * (hh * 3600 + mm * 60)
+        }
+        var fraction = 0.0
+        if let f = group(7), let value = Double("0." + f) { fraction = value }
+        return base.addingTimeInterval(fraction - TimeInterval(offset))
+    }
+}
 }
