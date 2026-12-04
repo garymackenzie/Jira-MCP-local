@@ -116,11 +116,12 @@ final class ADFTests: XCTestCase {
         XCTAssertEqual(nestedItem?["content"]?[1]?["content"]?[0]?["content"]?[0]?["content"]?[0]?["text"], "deep")
     }
 
-    func testStrikeRoundTrip() {
-        let doc: JSONValue = ["type": "doc", "version": 1, "content": [[
-            "type": "paragraph",
-            "content": [["type": "text", "text": "gone", "marks": [["type": "strike"]]], ["type": "text", "text": " kept"]],
-        ]]]
+    func testStrikeRoundTrip() throws {
+        let doc = try JSONValue.decode(
+            #"""
+            {"type":"doc","version":1,"content":[{"type":"paragraph","content":[
+              {"type":"text","text":"gone","marks":[{"type":"strike"}]},{"type":"text","text":" kept"}]}]}
+            """#)
         let (text, parsed) = roundTrip(doc)
         XCTAssertEqual(text, "~~gone~~ kept")
         let para = parsed["content"]?[0]?["content"]
@@ -129,17 +130,16 @@ final class ADFTests: XCTestCase {
         XCTAssertEqual(para?[1]?["text"], " kept")
     }
 
-    func testTaskListRoundTrip() {
-        let doc: JSONValue = ["type": "doc", "version": 1, "content": [[
-            "type": "taskList", "attrs": ["localId": "l1"],
-            "content": [
-                ["type": "taskItem", "attrs": ["localId": "a", "state": "TODO"], "content": [["type": "text", "text": "write"]]],
-                ["type": "taskItem", "attrs": ["localId": "b", "state": "DONE"], "content": [["type": "text", "text": "review"]]],
-                ["type": "taskList", "attrs": ["localId": "l2"], "content": [
-                    ["type": "taskItem", "attrs": ["localId": "c", "state": "TODO"], "content": [["type": "text", "text": "sub"]]],
-                ]],
-            ],
-        ]]]
+    func testTaskListRoundTrip() throws {
+        let doc = try JSONValue.decode(
+            #"""
+            {"type":"doc","version":1,"content":[{"type":"taskList","attrs":{"localId":"l1"},"content":[
+              {"type":"taskItem","attrs":{"localId":"a","state":"TODO"},"content":[{"type":"text","text":"write"}]},
+              {"type":"taskItem","attrs":{"localId":"b","state":"DONE"},"content":[{"type":"text","text":"review"}]},
+              {"type":"taskList","attrs":{"localId":"l2"},"content":[
+                {"type":"taskItem","attrs":{"localId":"c","state":"TODO"},"content":[{"type":"text","text":"sub"}]}]}
+            ]}]}
+            """#)
         let (text, parsed) = roundTrip(doc)
         XCTAssertEqual(text, "- [ ] write\n- [x] review\n  - [ ] sub")
         let list = parsed["content"]?[0]
@@ -160,14 +160,14 @@ final class ADFTests: XCTestCase {
         XCTAssertEqual(doc["content"]?[1]?["content"]?[1]?["attrs"]?["state"], "DONE")
     }
 
-    func testOrderedListStartRoundTrip() {
-        let doc: JSONValue = ["type": "doc", "version": 1, "content": [[
-            "type": "orderedList", "attrs": ["order": 3],
-            "content": [
-                ["type": "listItem", "content": [["type": "paragraph", "content": [["type": "text", "text": "third"]]]]],
-                ["type": "listItem", "content": [["type": "paragraph", "content": [["type": "text", "text": "fourth"]]]]],
-            ],
-        ]]]
+    func testOrderedListStartRoundTrip() throws {
+        let doc = try JSONValue.decode(
+            #"""
+            {"type":"doc","version":1,"content":[{"type":"orderedList","attrs":{"order":3},"content":[
+              {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"third"}]}]},
+              {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"fourth"}]}]}
+            ]}]}
+            """#)
         let (text, parsed) = roundTrip(doc)
         XCTAssertEqual(text, "3. third\n4. fourth")
         XCTAssertEqual(parsed["content"]?[0]?["attrs"]?["order"], 3)

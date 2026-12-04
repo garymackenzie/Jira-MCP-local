@@ -253,6 +253,10 @@ final class CancellationTests: XCTestCase {
         let client = JiraClient(settings: Fixtures.cloudSettings, transport: transport, sleep: { _ in }, policy: { box.policy })
         let output = OutputCollector()
         let server = MCPServer(provider: MockProvider(jiraClient: client, box: box), send: { output.append($0) })
+        // Requests are only served after initialize; its response is message 1.
+        await server.handle(
+            line: #"{"jsonrpc":"2.0","id":"setup","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)
+        XCTAssertEqual(output.messages.count, 1)
 
         let call = Task {
             await server.handle(
@@ -266,12 +270,12 @@ final class CancellationTests: XCTestCase {
 
         await server.handle(line: #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42,"reason":"user"}}"#)
         await call.value
-        XCTAssertTrue(output.messages.isEmpty, "A cancelled request must not get a response")
+        XCTAssertEqual(output.messages.count, 1, "A cancelled request must not get a response")
 
         // The server keeps working, and an unknown cancellation is harmless.
         await server.handle(line: #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}}"#)
         await server.handle(line: #"{"jsonrpc":"2.0","id":43,"method":"ping"}"#)
-        XCTAssertEqual(output.messages.count, 1)
+        XCTAssertEqual(output.messages.count, 2)
         XCTAssertEqual(output.messages.last?["id"], 43)
     }
 }
