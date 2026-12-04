@@ -112,7 +112,7 @@
         /// The symbol drawn at `level` opacity, as a template image so macOS
         /// still colours it for light and dark menu bars.
         static func symbol(_ name: String, level: CGFloat) -> NSImage? {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+            let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
             guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(configuration)
             else { return nil }
