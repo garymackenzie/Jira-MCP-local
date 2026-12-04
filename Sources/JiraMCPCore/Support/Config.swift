@@ -157,15 +157,27 @@ public enum AppPaths {
 public struct ConfigStore: Sendable {
     public let fileURL: URL
     public let grantStore: AccessGrantStore
-    private let grantCache = AccessGrantCache()
+    /// Shared by copies of this store (it's a class), not by other instances.
+    private let cache = ConfigStoreCache()
+    /// Reads the config file's bytes. Replaceable only so tests can observe
+    /// when the file is actually read and decoded.
+    private let readData: @Sendable (URL) throws -> Data
 
     /// - Parameter grantStore: where the confirmed access level is kept.
     ///   Defaults to the Keychain for the default config location on macOS,
     ///   and to a file next to the config file otherwise (see
     ///   `defaultGrantStore(for:)`).
     public init(fileURL: URL = AppPaths.configFile(), grantStore: AccessGrantStore? = nil) {
+        self.init(
+            fileURL: fileURL, grantStore: grantStore ?? Self.defaultGrantStore(for: fileURL),
+            readData: { try Data(contentsOf: $0) })
+    }
+
+    /// Test hook: `readData` is called whenever the file has to be read.
+    init(fileURL: URL, grantStore: AccessGrantStore, readData: @escaping @Sendable (URL) throws -> Data) {
         self.fileURL = fileURL
-        self.grantStore = grantStore ?? Self.defaultGrantStore(for: fileURL)
+        self.grantStore = grantStore
+        self.readData = readData
     }
 
     /// The Keychain is used only when the config file is at its default
@@ -186,8 +198,28 @@ public struct ConfigStore: Sendable {
     /// The file exactly as saved, without checking the access level against
     /// the grant. Don't use it to decide what is allowed.
     public func loadUnverified() throws -> AppConfig? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let data = try Data(contentsOf: fileURL)
+        try loadUnverified(stamp: FileStamp(path: fileURL.path))
+    }
+
+    /// The decoded file, reused while `stamp` (taken by the caller just
+    /// before, on every call) matches the version that was decoded.
+    private func loadUnverified(stamp: FileStamp?) throws -> AppConfig? {
+        guard let stamp else {
+            // stat() failed: normally the file doesn't exist (yet). Nothing
+            // to cache; a file that appears later gets a stamp.
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+            return try Self.decode(readData(fileURL))
+        }
+        if let cached = cache.config(for: stamp) { return cached }
+        // Read after the stat: if the file changes in between, the newer
+        // content is cached under the older stamp, and the next call's stat
+        // sees a different stamp and reads again. Errors are not cached.
+        let config = try Self.decode(readData(fileURL))
+        cache.storeConfig(config, for: stamp)
+        return config
+    }
+
+    private static func decode(_ data: Data) throws -> AppConfig? {
         if data.isEmpty { return nil }
         return try JSONDecoder().decode(AppConfig.self, from: data)
     }
@@ -197,7 +229,7 @@ public struct ConfigStore: Sendable {
     /// consulted when the file asks for more than read-only.
     public func load() throws -> AppConfig? {
         let stamp = FileStamp(path: fileURL.path)
-        guard var config = try loadUnverified() else { return nil }
+        guard var config = try loadUnverified(stamp: stamp) else { return nil }
         let requested = AccessGrant(config: config)
         guard requested > .readOnly else { return config }
         let allowed = min(requested, grantedAccess(stamp: stamp))
@@ -213,10 +245,10 @@ public struct ConfigStore: Sendable {
     }
 
     private func grantedAccess(stamp: FileStamp?) -> AccessGrant {
-        if let cached = grantCache.value(for: stamp) { return cached }
+        if let cached = cache.grant(for: stamp) { return cached }
         var grant = AccessGrant.readOnly
         if let saved = try? grantStore.readGrant() { grant = saved }
-        grantCache.store(grant, for: stamp)
+        cache.storeGrant(grant, for: stamp)
         return grant
     }
 
@@ -231,7 +263,7 @@ public struct ConfigStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(config)
 
-        defer { grantCache.invalidate() }
+        defer { cache.invalidate() }
         let newGrant = AccessGrant(config: config)
         var current = AccessGrant.readOnly
         var currentKnown = true
@@ -253,11 +285,6 @@ public struct ConfigStore: Sendable {
             try SecureFile.writeAtomically(data, to: fileURL)
             try grantStore.saveGrant(newGrant)
         }
-    }
-
-    /// Modification date, used by the server to notice settings changes.
-    public func modificationDate() -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
     }
 }
 

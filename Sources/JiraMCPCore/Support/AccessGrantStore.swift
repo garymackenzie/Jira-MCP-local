@@ -181,18 +181,24 @@ public struct FileAccessGrantStore: AccessGrantStore {
     }
 }
 
-/// Identifies one version of a file: its inode and status-change time
-/// (ctime). Unlike the modification time, ctime can't be set back by an
-/// ordinary process, so a changed file always gets a new stamp.
+/// Identifies one version of a file: its device, inode, size and
+/// status-change time (ctime). Unlike the modification time, ctime can't be
+/// set back by an ordinary process, so a changed file always gets a new
+/// stamp (on file systems with sub-second timestamps, such as APFS and
+/// ext4; the size and inode make a same-second collision unlikely elsewhere).
 struct FileStamp: Equatable, Sendable {
+    let device: UInt64
     let inode: UInt64
+    let size: Int64
     let seconds: Int
     let nanoseconds: Int
 
     init?(path: String) {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
-        inode = UInt64(info.st_ino)
+        device = UInt64(truncatingIfNeeded: info.st_dev)
+        inode = UInt64(truncatingIfNeeded: info.st_ino)
+        size = Int64(info.st_size)
         #if canImport(Darwin)
             seconds = Int(info.st_ctimespec.tv_sec)
             nanoseconds = Int(info.st_ctimespec.tv_nsec)
@@ -203,45 +209,78 @@ struct FileStamp: Equatable, Sendable {
     }
 }
 
-/// Caches the grant read by a `ConfigStore`, keyed on the config file's
-/// `FileStamp`. `policy()` runs for every request and every couple of
-/// seconds; this avoids a Keychain round trip each time while the config
-/// file is unchanged.
+/// Caches what a `ConfigStore` read, keyed on the config file's `FileStamp`.
+/// `policy()` runs several times per tool call, for every HTTP request and
+/// every couple of seconds; with this, an unchanged config file costs one
+/// `stat()` instead of a read, a JSON decode and a Keychain round trip.
 ///
-/// Any change to `config.json` (including the app's own saves, which always
-/// rewrite it when the grant changes) invalidates the entry, and entries
-/// expire after `maxAge` regardless. If the config asks for less than a
-/// cached grant, the config wins anyway.
-final class AccessGrantCache: @unchecked Sendable {
-    private struct Entry {
+/// - The decoded file is reused only while the stamp is unchanged; the
+///   caller stats the file on every call. Decode and read errors are never
+///   cached, so a fixed file is picked up on the next call.
+/// - The grant is reused while the stamp is unchanged, for at most
+///   `maxAge`. Any change to `config.json` (including the app's own saves,
+///   which always rewrite it when the grant changes) invalidates it. If the
+///   config asks for less than a cached grant, the config wins anyway.
+final class ConfigStoreCache: @unchecked Sendable {
+    private struct GrantEntry {
         let stamp: FileStamp
         let grant: AccessGrant
         let readAt: Date
     }
 
+    private struct ConfigEntry {
+        let stamp: FileStamp
+        /// `nil` for an empty file.
+        let config: AppConfig?
+    }
+
     static let maxAge: TimeInterval = 30
 
     private let lock = NSLock()
-    private var entry: Entry?
+    private var grantEntry: GrantEntry?
+    private var configEntry: ConfigEntry?
 
-    func value(for stamp: FileStamp?, now: Date = Date()) -> AccessGrant? {
+    // MARK: Grant
+
+    func grant(for stamp: FileStamp?, now: Date = Date()) -> AccessGrant? {
         guard let stamp else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        guard let entry, entry.stamp == stamp, now >= entry.readAt, now.timeIntervalSince(entry.readAt) < Self.maxAge
+        guard let entry = grantEntry, entry.stamp == stamp, now >= entry.readAt,
+            now.timeIntervalSince(entry.readAt) < Self.maxAge
         else { return nil }
         return entry.grant
     }
 
-    func store(_ grant: AccessGrant, for stamp: FileStamp?, now: Date = Date()) {
+    func storeGrant(_ grant: AccessGrant, for stamp: FileStamp?, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
-        entry = stamp.map { Entry(stamp: $0, grant: grant, readAt: now) }
+        grantEntry = stamp.map { GrantEntry(stamp: $0, grant: grant, readAt: now) }
     }
+
+    // MARK: Decoded config file
+
+    /// The outer optional is `nil` when nothing is cached for this stamp;
+    /// the inner one is `nil` when the file was empty.
+    func config(for stamp: FileStamp) -> AppConfig?? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = configEntry, entry.stamp == stamp else { return nil }
+        return .some(entry.config)
+    }
+
+    func storeConfig(_ config: AppConfig?, for stamp: FileStamp) {
+        lock.lock()
+        defer { lock.unlock() }
+        configEntry = ConfigEntry(stamp: stamp, config: config)
+    }
+
+    // MARK: -
 
     func invalidate() {
         lock.lock()
-        entry = nil
+        grantEntry = nil
+        configEntry = nil
         lock.unlock()
     }
 }
