@@ -9,7 +9,7 @@ enum WriteTools {
     }
 
     private static let textFormatNote =
-        "Plain text; Markdown headings, lists, **bold**, `code`, code blocks and links are converted to Jira formatting on Jira Cloud. On Server/Data Center, Jira wiki markup is used as-is."
+        "Plain text; Markdown headings, lists (nested by indenting 2 spaces; `- [ ]` task lists), **bold**, *italic*, ~~strike~~, `code`, code blocks, > quotes and links are converted to Jira formatting on Jira Cloud. On Server/Data Center, Jira wiki markup is used as-is."
 
     // MARK: - Issues
 
@@ -225,7 +225,15 @@ enum WriteTools {
     ) { args, ctx in
         let client = ctx.client
         let key = try JiraClient.issueKey(try args.string("issue_key"))
-        let user = try await client.resolveUser(try args.optionalString("assignee") ?? "")
+        // A missing or empty assignee must not silently unassign the issue;
+        // unassigning takes an explicit "unassigned" (or "none").
+        guard let assignee = try args.optionalString("assignee")?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !assignee.isEmpty
+        else {
+            throw ToolArgumentError(
+                "Missing required argument “assignee”. Pass \"me\", an email, display name, accountId or username — or \"unassigned\" to remove the assignee.")
+        }
+        let user = try await client.resolveUser(assignee)
         let idKey = client.isCloud ? "accountId" : "name"
         let body: JSONValue = user.isNull ? .object([idKey: .null]) : user
         try await client.request("PUT", client.api("issue/\(JiraClient.segment(key))/assignee"), body: body)
@@ -291,15 +299,18 @@ enum WriteTools {
             [
                 "issue_key": Schema.string("Issue key, e.g. ABC-123."),
                 "time_spent": Schema.string("Duration in Jira format, e.g. \"1h 30m\", \"2d\", \"45m\"."),
-                "started": Schema.string("When the work started (ISO 8601, e.g. 2024-05-01T09:00:00Z). Defaults to now."),
+                "started": Schema.string("When the work started (ISO 8601, e.g. 2024-05-01T09:00:00Z or 2024-05-01T09:00:00+02:00; a date like 2024-05-01 or a time without zone is taken as UTC). Defaults to now."),
                 "comment": Schema.string("Optional description of the work."),
             ], required: ["issue_key", "time_spent"])
     ) { args, ctx in
         let client = ctx.client
         let key = try JiraClient.issueKey(try args.string("issue_key"))
         var body: [String: JSONValue] = ["timeSpent": .string(try args.string("time_spent"))]
-        let started = try args.optionalString("started") ?? ISO8601DateFormatter().string(from: Date())
-        body["started"] = .string(JiraClient.jiraTimestamp(started))
+        if let started = try args.optionalString("started")?.trimmingCharacters(in: .whitespacesAndNewlines), !started.isEmpty {
+            body["started"] = .string(try JiraClient.jiraTimestamp(started))
+        } else {
+            body["started"] = .string(JiraClient.jiraTimestamp(Date()))
+        }
         if let c = try args.optionalString("comment"), !c.isEmpty { body["comment"] = client.richText(c) }
         let result = try await client.request("POST", client.api("issue/\(JiraClient.segment(key))/worklog"), body: .object(body))
         return .json(["issue": .string(key), "worklogId": result["id"] ?? .null, "timeSpent": result["timeSpent"] ?? .null])
@@ -410,7 +421,7 @@ enum RawAPITool {
                 query.append((k, s))
             }
         }
-        let body = args.json("body")
+        let body = try args.json("body")
         if body != nil && (method == "GET" || method == "DELETE") {
             throw ToolArgumentError("A body can only be sent with POST or PUT.")
         }

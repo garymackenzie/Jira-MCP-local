@@ -104,19 +104,29 @@ enum ReadTools {
         let key = try JiraClient.issueKey(try args.string("issue_key"))
         let limit = try args.int("max_results", default: 50, range: 1...100)
         let path = ctx.client.api("issue/\(JiraClient.segment(key))/comment")
-        var startAt = try args.optionalInt("start_at")
-        if startAt == nil {
-            // Default to the most recent comments.
-            let probe = try await ctx.client.get(path, query: [("maxResults", "0")])
-            let total = probe["total"]?.intValue ?? 0
-            startAt = max(0, total - limit)
+        func fetch(_ startAt: Int) async throws -> JSONValue {
+            try await ctx.client.get(path, query: [("startAt", String(startAt)), ("maxResults", String(limit))])
         }
-        let result = try await ctx.client.get(path, query: [("startAt", String(startAt!)), ("maxResults", String(limit))])
+        var startAt = 0
+        var result: JSONValue
+        if let requested = try args.optionalInt("start_at") {
+            startAt = max(0, requested)
+            result = try await fetch(startAt)
+        } else {
+            // Default to the most recent comments: the first page is all of
+            // them unless there are more than `limit`, in which case fetch
+            // the last page instead.
+            result = try await fetch(0)
+            if let total = result["total"]?.intValue, total > limit {
+                startAt = total - limit
+                result = try await fetch(startAt)
+            }
+        }
         let comments = result["comments"]?.arrayValue ?? []
         return .json([
             "issue": .string(key),
-            "total": result["total"] ?? .int(comments.count),
-            "startAt": .int(startAt!),
+            "total": result["total"] ?? .int(startAt + comments.count),
+            "startAt": .int(startAt),
             "comments": .array(comments.map(JiraFormat.comment)),
         ])
     }

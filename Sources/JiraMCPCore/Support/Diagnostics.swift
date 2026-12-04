@@ -23,7 +23,7 @@ public enum Diagnostics {
 
     public static func run(
         resolver: SettingsResolver = SettingsResolver(),
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = URLSessionTransport.shared,
         executablePath: String?
     ) async -> [Item] {
         var items: [Item] = []
@@ -39,6 +39,17 @@ public enum Diagnostics {
         }
         let access = config.accessMode.displayName + (config.effectiveAllowDelete ? ", deleting allowed" : "")
         items.append(Item(.info, "Access: \(access)"))
+        let overrides = resolver.accessEnvironmentOverrides()
+        if !overrides.isEmpty {
+            let names = overrides.joined(separator: ", ")
+            items.append(Item(.info, "Access level set by environment variable (\(names)); this overrides the setting chosen in the Jira MCP menu"))
+        }
+        if let limited = resolver.accessLimitedByGrant() {
+            items.append(Item(.problem, "The saved settings ask for “\(limited.requested.displayName)”, but that hasn't been confirmed in the Jira MCP app, so Jira MCP is using “\(limited.allowed.displayName)”. This is expected once after updating Jira MCP; otherwise the settings file was changed outside the app. To allow it, re-select the access level in the Jira MCP menu (or run “JiraMCP setup”)."))
+        }
+        if let dir = resolver.environment["JIRA_MCP_CONFIG_DIR"], !dir.isEmpty {
+            items.append(Item(.info, "Using settings from JIRA_MCP_CONFIG_DIR (\(dir)); the confirmed access level is kept in a file there rather than in the Keychain"))
+        }
 
         do {
             let settings = try resolver.connection()

@@ -38,6 +38,18 @@ Check the Jira address in Settings. If your Jira is only available on your compa
 
 The address leads to a login page (single sign-on) or a different website. Open Jira in your browser, copy the address from the address bar, and paste it into Settings. Jira MCP strips off the page part automatically.
 
+### "Jira redirected the request to another address"
+
+Jira MCP never follows redirects, so that your login can't be sent to a different address. Open **Settings…** and enter the address Jira redirected to (often `https://` instead of `http://`, or a new host name). If the target is a login (SSO) or VPN page, sign in to your VPN first.
+
+### "You changed the Jira address — paste the API token again"
+
+The saved token is only sent to the address it was saved for. After changing the address, paste the token again and save.
+
+### "No Jira user exactly matches…"
+
+Jira MCP won't guess who you mean. Use the exact display name, email address, or the id shown in the list of similar users. Jira Cloud often hides email addresses, so there the `accountId` is the reliable choice.
+
 ### "The secure connection failed (certificate problem)"
 
 Your company's Jira uses its own security certificate. Ask IT to install the company's root certificate in **Keychain Access** and mark it trusted. Jira MCP uses the same trust settings as Safari.
@@ -56,6 +68,8 @@ Run `claude mcp list`. If `jira` is missing, paste the command from **Copy Claud
 ### Claude says it can only read
 
 That's the default. Choose **Read & write** in the menu bar. There's no need to restart Claude: the change applies immediately. Claude may need a new message to notice the extra tools.
+
+If it went back to read-only after an update, or after `config.json` was edited by hand, choose **Read & write** again: the choice is also recorded in your Keychain, and Jira MCP uses the lower of the two. **Check Setup…** tells you when they disagree.
 
 ### macOS keeps asking for Keychain access
 

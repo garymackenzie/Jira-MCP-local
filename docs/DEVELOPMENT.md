@@ -119,12 +119,14 @@ On Linux, `JiraMCP setup` stores the token in `~/.config/jira-mcp/token` (mode 6
 ## Releases
 
 1. Update `VERSION` and `Sources/JiraMCPCore/Support/Version.swift` (the build fails if they differ), and add an entry to `CHANGELOG.md`.
-2. Tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
-3. The **Release** workflow tests, builds a universal app and attaches the zip to a GitHub release.
+2. Merge the release commit to `main`, then tag a commit **on `main`** and push the tag: `git tag v1.2.3 && git push origin v1.2.3`. The workflow fails if the tagged commit isn't on `main` (`git merge-base --is-ancestor`) or if the tag doesn't match `VERSION`.
+3. The **Release** workflow tests, builds a universal app and attaches `JiraMCP-<version>.zip` plus `JiraMCP-<version>.zip.sha256` to a GitHub release. The SHA-256 is also printed at the top of the release notes; users can check a download with `shasum -a 256 -c JiraMCP-<version>.zip.sha256` in the folder holding both files.
+
+If the signing secrets below aren't configured, the release still ships, but ad-hoc signed and not notarized: the job shows a "Release is not notarized" warning and the release notes start with a notice telling users how to open the app (pointing to the README's [Download the app](../README.md#option-a-download-the-app) steps). When the built app is Developer ID signed with a stapled notarization ticket, the notes say "Signed and notarized" instead. The workflow checks the built app, not just which secrets exist.
 
 For local builds, `CODESIGN_IDENTITY` can also name a free self-signed code-signing certificate (see [Troubleshooting](TROUBLESHOOTING.md#macos-keeps-asking-for-keychain-access)); the app is then signed without a secure timestamp and isn't notarized.
 
-To have release builds **signed and notarized** (so users don't see a Gatekeeper warning), add these secrets to a GitHub environment named `release` (recommended: restrict it to `v*` tags and add yourself as a required reviewer), or as repository secrets: `MACOS_CERTIFICATE_P12` (base64 Developer ID Application certificate), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password). The release job runs in the `release` environment, so with a required reviewer each release waits for your approval before it can use the signing certificate.
+To have release builds **signed and notarized** (so users don't see a Gatekeeper warning), add these secrets to a GitHub environment named `release` (recommended: restrict it to `v*` tags and add yourself as a required reviewer), or as repository secrets: `MACOS_CERTIFICATE_P12` (base64 Developer ID Application certificate), `MACOS_CERTIFICATE_PASSWORD`, `CODESIGN_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password). The release job runs in the `release` environment, so with a required reviewer each release waits for your approval before it can use the signing certificate. The certificate is imported into a temporary keychain that only `codesign` may use, and that keychain is deleted at the end of the job, even if it fails.
 
 Locally: `CODESIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<notarytool profile> scripts/build-app.sh`.
 

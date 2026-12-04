@@ -100,7 +100,9 @@ extension JiraClient {
     /// Returns `.null` for "unassigned".
     ///
     /// Accepts: "me", "unassigned"/"none", an accountId, a username, an email
-    /// address or a display name (which must match exactly one user).
+    /// address or a display name. Email addresses and display names must match
+    /// exactly one user exactly (case-insensitive); near matches are listed in
+    /// the error rather than picked.
     public func resolveUser(_ input: String) async throws -> JSONValue {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = value.lowercased()
@@ -118,24 +120,39 @@ extension JiraClient {
         if !isCloud && !value.contains(" ") && !value.contains("@") { return ["name": .string(value)] }
 
         let candidates = try await searchUsers(value)
+        guard !candidates.isEmpty else {
+            throw JiraError(status: nil, message: "No Jira user matches “\(value)”. Use jira_search_users to find the right person.")
+        }
+        // Only exact matches count: Jira's user search is fuzzy, and picking
+        // its only result could assign "John" to "Johnathan Smith".
         let exact = candidates.filter { u in
             [u["emailAddress"], u["displayName"], u["name"], u["accountId"]]
                 .compactMap { $0?.stringValue?.lowercased() }.contains(lower)
         }
-        let matches = exact.isEmpty ? candidates : exact
-        let active = matches.filter { $0["active"]?.boolValue ?? true }
-        let pool = active.isEmpty ? matches : active
-        guard !pool.isEmpty else {
-            throw JiraError(status: nil, message: "No Jira user matches “\(value)”. Use jira_search_users to find the right person.")
+        guard !exact.isEmpty else {
+            throw JiraError(
+                status: nil,
+                message: "No Jira user exactly matches “\(value)”. Similar users: \(Self.describeUsers(candidates, idKey: idKey)). "
+                    + "Ask the user which one they mean, then pass the exact \(idKey), email address or display name.")
         }
+        let active = exact.filter { $0["active"]?.boolValue ?? true }
+        let pool = active.isEmpty ? exact : active
         guard pool.count == 1, let id = pool[0][idKey]?.stringValue else {
-            let options = pool.prefix(10).compactMap { u -> String? in
-                guard let name = u["displayName"]?.stringValue, let id = u[idKey]?.stringValue else { return nil }
-                return "\(name) (\(idKey): \(id))"
-            }
-            throw JiraError(status: nil, message: "“\(value)” matches several users: \(options.joined(separator: "; ")). Pass the exact \(idKey) instead.")
+            throw JiraError(
+                status: nil,
+                message: "“\(value)” matches several users: \(Self.describeUsers(pool, idKey: idKey)). Pass the exact \(idKey) instead.")
         }
         return [idKey: .string(id)]
+    }
+
+    /// "Name (accountId: …); …" for at most 10 users, for error messages.
+    static func describeUsers(_ users: [JSONValue], idKey: String) -> String {
+        let options = users.prefix(10).compactMap { u -> String? in
+            guard let id = u[idKey]?.stringValue else { return nil }
+            let name = u["displayName"]?.stringValue ?? id
+            return "\(name) (\(idKey): \(id))"
+        }
+        return options.isEmpty ? "none with a usable \(idKey)" : options.joined(separator: "; ")
     }
 
     static func looksLikeAccountId(_ s: String) -> Bool {
@@ -163,19 +180,100 @@ extension JiraClient {
         return key
     }
 
+    /// Formats a date the way Jira expects worklog timestamps
+    /// (`2024-01-31T09:00:00.000+0000`, always in UTC).
+    static func jiraTimestamp(_ date: Date) -> String {
+        // Whole milliseconds since the epoch (rounded, so a parsed ".123"
+        // doesn't become ".122" through floating-point error), split into
+        // seconds and milliseconds.
+        let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        var seconds = millis / 1000
+        var ms = millis % 1000
+        if ms < 0 {
+            ms += 1000
+            seconds -= 1
+        }
+        let c = JiraTimestampParser.utcCalendar.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        func pad(_ n: Int?, _ width: Int) -> String {
+            let s = String(n ?? 0)
+            return String(repeating: "0", count: max(0, width - s.count)) + s
+        }
+        return "\(pad(c.year, 4))-\(pad(c.month, 2))-\(pad(c.day, 2))T\(pad(c.hour, 2)):\(pad(c.minute, 2)):\(pad(c.second, 2))"
+            + ".\(pad(Int(ms), 3))+0000"
+    }
+
     /// Converts ISO-8601 input into the timestamp format Jira expects
-    /// (`2024-01-31T09:00:00.000+0000`). Unparseable input is passed through.
-    static func jiraTimestamp(_ input: String) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = iso.date(from: input) ?? isoFrac.date(from: input)
-        guard let date else { return input }
-        let out = DateFormatter()
-        out.locale = Locale(identifier: "en_US_POSIX")
-        out.timeZone = TimeZone(identifier: "UTC")
-        out.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-        return out.string(from: date)
+    /// (`2024-01-31T09:00:00.000+0000`).
+    ///
+    /// Accepts `2024-05-01T09:00:00Z`, `…+02:00` / `…+0200`, optional
+    /// fractional seconds, optional seconds, a space instead of `T`, a
+    /// zone-less date-time (taken as UTC) and a bare date (00:00 UTC).
+    /// Anything else throws, so Claude can correct the value instead of
+    /// getting a generic HTTP 400 from Jira.
+    static func jiraTimestamp(_ input: String) throws -> String {
+        guard let date = JiraTimestampParser.parse(input.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw ToolArgumentError(
+                "“\(input)” is not a recognised date/time. Use ISO 8601, e.g. 2024-05-01T09:00:00Z, "
+                    + "2024-05-01T09:00:00+02:00, 2024-05-01T09:00:00 (UTC) or 2024-05-01 (midnight UTC).")
+        }
+        return jiraTimestamp(date)
+    }
+}
+
+/// Strict, formatter-free ISO 8601 parsing (behaves identically on macOS and
+/// Linux Foundation, which differ in how leniently their formatters parse).
+enum JiraTimestampParser {
+    static let utcCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
+
+    // 1-3 date, 4-6 time (seconds optional), 7 fraction, 8 zone.
+    private static let pattern = try! NSRegularExpression(
+        pattern: #"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$"#)
+
+    static func parse(_ input: String) -> Date? {
+        let ns = input as NSString
+        guard let m = pattern.firstMatch(in: input, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        func group(_ n: Int) -> String? {
+            let r = m.range(at: n)
+            return r.location == NSNotFound ? nil : ns.substring(with: r)
+        }
+        func number(_ n: Int) -> Int? { group(n).flatMap { Int($0) } }
+
+        guard let year = number(1), let month = number(2), let day = number(3) else { return nil }
+        let hour = number(4) ?? 0
+        let minute = number(5) ?? 0
+        let second = number(6) ?? 0
+        guard (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute),
+            (0...59).contains(second)
+        else { return nil }
+
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = day
+        components.hour = hour
+        components.minute = minute
+        components.second = second
+        guard let base = utcCalendar.date(from: components) else { return nil }
+        // Reject dates the calendar silently rolls over (e.g. 2024-02-31).
+        let check = utcCalendar.dateComponents([.year, .month, .day], from: base)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
+
+        var offset = 0
+        if let zone = group(8), zone != "Z", zone != "z" {
+            let sign = zone.hasPrefix("-") ? -1 : 1
+            let digits = String(zone.dropFirst().filter { $0 != ":" })
+            guard let hh = Int(digits.prefix(2)), let mm = digits.count > 2 ? Int(digits.dropFirst(2)) : 0,
+                hh <= 18, mm <= 59
+            else { return nil }
+            offset = sign * (hh * 3600 + mm * 60)
+        }
+        var fraction = 0.0
+        if let f = group(7), let value = Double("0." + f) { fraction = value }
+        return base.addingTimeInterval(fraction - TimeInterval(offset))
     }
 }

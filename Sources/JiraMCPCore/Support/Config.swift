@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
 /// Where the Jira instance is hosted. Determines API version, user identifiers
 /// (accountId vs username) and the text format used for descriptions/comments.
 public enum Deployment: String, Codable, CaseIterable, Sendable {
@@ -142,22 +148,119 @@ public enum AppPaths {
 
 // MARK: - Persistence
 
+/// Reads and writes `config.json`.
+///
+/// The access level in the file is only a request: `load()` caps it at the
+/// level the user confirmed in the app (the *access grant*, see
+/// `AccessGrantStore`), because any program running as the user can edit the
+/// file. `save(_:)` writes the grant together with the file.
 public struct ConfigStore: Sendable {
     public let fileURL: URL
+    public let grantStore: AccessGrantStore
+    /// Shared by copies of this store (it's a class), not by other instances.
+    private let cache: ConfigStoreCache
+    /// Reads the config file's bytes. Replaceable only so tests can observe
+    /// when the file is actually read and decoded.
+    private let readData: @Sendable (URL) throws -> Data
 
-    public init(fileURL: URL = AppPaths.configFile()) {
-        self.fileURL = fileURL
+    /// - Parameter grantStore: where the confirmed access level is kept.
+    ///   Defaults to the Keychain for the default config location on macOS,
+    ///   and to a file next to the config file otherwise (see
+    ///   `defaultGrantStore(for:)`).
+    public init(fileURL: URL = AppPaths.configFile(), grantStore: AccessGrantStore? = nil) {
+        self.init(
+            fileURL: fileURL, grantStore: grantStore ?? Self.defaultGrantStore(for: fileURL),
+            readData: { try Data(contentsOf: $0) }, cacheMinimumAge: ConfigStoreCache.defaultMinimumAge)
     }
 
-    /// Returns `nil` if no configuration has been saved yet.
-    public func load() throws -> AppConfig? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let data = try Data(contentsOf: fileURL)
+    /// Test hook: `readData` is called whenever the file has to be read, and
+    /// `cacheMinimumAge` (see `ConfigStoreCache`) can be 0 so that a file
+    /// written by the test itself is cached at once.
+    init(
+        fileURL: URL, grantStore: AccessGrantStore, readData: @escaping @Sendable (URL) throws -> Data,
+        cacheMinimumAge: TimeInterval
+    ) {
+        self.fileURL = fileURL
+        self.grantStore = grantStore
+        self.readData = readData
+        self.cache = ConfigStoreCache(minimumAge: cacheMinimumAge)
+    }
+
+    /// The Keychain is used only when the config file is at its default
+    /// location and `JIRA_MCP_CONFIG_DIR` is not set, so tests and custom
+    /// setups never touch the real Keychain item.
+    public static func defaultGrantStore(
+        for fileURL: URL, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AccessGrantStore {
+        #if canImport(Security)
+            let overridden = !(environment["JIRA_MCP_CONFIG_DIR"] ?? "").isEmpty
+            let isDefaultLocation =
+                fileURL.standardizedFileURL.path == AppPaths.configFile(environment: [:]).standardizedFileURL.path
+            if isDefaultLocation && !overridden { return KeychainAccessGrantStore() }
+        #endif
+        return FileAccessGrantStore(configFileURL: fileURL)
+    }
+
+    /// The file exactly as saved, without checking the access level against
+    /// the grant. Don't use it to decide what is allowed.
+    public func loadUnverified() throws -> AppConfig? {
+        try loadUnverified(stamp: FileStamp(path: fileURL.path))
+    }
+
+    /// The decoded file, reused while `stamp` (taken by the caller just
+    /// before, on every call) matches the version that was decoded.
+    private func loadUnverified(stamp: FileStamp?) throws -> AppConfig? {
+        guard let stamp else {
+            // stat() failed: normally the file doesn't exist (yet). Nothing
+            // to cache; a file that appears later gets a stamp.
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+            return try Self.decode(readData(fileURL))
+        }
+        if let cached = cache.config(for: stamp) { return cached }
+        // Read after the stat: if the file changes in between, the newer
+        // content is cached under the older stamp, and the next call's stat
+        // sees a different stamp and reads again. Errors are not cached.
+        let config = try Self.decode(readData(fileURL))
+        cache.storeConfig(config, for: stamp)
+        return config
+    }
+
+    private static func decode(_ data: Data) throws -> AppConfig? {
         if data.isEmpty { return nil }
         return try JSONDecoder().decode(AppConfig.self, from: data)
     }
 
-    /// Writes atomically with owner-only permissions (0600, directory 0700).
+    /// Returns `nil` if no configuration has been saved yet. The access
+    /// level is the weaker of the file and the grant; the grant is only
+    /// consulted when the file asks for more than read-only.
+    public func load() throws -> AppConfig? {
+        let stamp = FileStamp(path: fileURL.path)
+        guard var config = try loadUnverified(stamp: stamp) else { return nil }
+        let requested = AccessGrant(config: config)
+        guard requested > .readOnly else { return config }
+        let allowed = min(requested, grantedAccess(stamp: stamp))
+        if !allowed.allowsWrite { config.accessMode = .readOnly }
+        if !allowed.allowsDelete { config.allowDelete = false }
+        return config
+    }
+
+    /// The confirmed access level. Never throws: a missing or unreadable
+    /// grant means read-only.
+    public func grantedAccess() -> AccessGrant {
+        grantedAccess(stamp: FileStamp(path: fileURL.path))
+    }
+
+    private func grantedAccess(stamp: FileStamp?) -> AccessGrant {
+        if let cached = cache.grant(for: stamp) { return cached }
+        var grant = AccessGrant.readOnly
+        if let saved = try? grantStore.readGrant() { grant = saved }
+        cache.storeGrant(grant, for: stamp)
+        return grant
+    }
+
+    /// Writes atomically with owner-only permissions (0600, directory 0700),
+    /// and records the config's access level as the grant. Only the app (and
+    /// `JiraMCP setup`) should call this, after the user chose the level.
     public func save(_ config: AppConfig) throws {
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
@@ -165,12 +268,102 @@ public struct ConfigStore: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(config)
-        try data.write(to: fileURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+
+        defer { cache.invalidate() }
+        let newGrant = AccessGrant(config: config)
+        var current = AccessGrant.readOnly
+        var currentKnown = true
+        do {
+            if let saved = try grantStore.readGrant() { current = saved }
+        } catch {
+            currentKnown = false
+        }
+
+        if currentKnown && current == newGrant {
+            try SecureFile.writeAtomically(data, to: fileURL)
+        } else if newGrant > current {
+            // Raising: grant first, so a failure leaves the old level in force.
+            try grantStore.saveGrant(newGrant)
+            try SecureFile.writeAtomically(data, to: fileURL)
+        } else {
+            // Lowering: config first, so the lower level applies at once even
+            // if updating the grant fails (the error is still reported).
+            try SecureFile.writeAtomically(data, to: fileURL)
+            try grantStore.saveGrant(newGrant)
+        }
+    }
+}
+
+// MARK: - Private files
+
+public struct SecureFileError: Error, LocalizedError {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+/// Atomic file writes that never expose the content with wider permissions.
+///
+/// `Data.write(to:options: .atomic)` creates its temporary file with the
+/// default (umask) permissions and only a later `chmod` narrows them, which
+/// leaves a window where another user could open the file. Here the
+/// temporary file is created with `open(2)` and the final mode from the
+/// start, then renamed over the destination.
+public enum SecureFile {
+    public static func writeAtomically(_ data: Data, to url: URL, permissions: Int = 0o600) throws {
+        let directory = url.deletingLastPathComponent()
+        let temp = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let mode = mode_t(permissions & 0o777)
+
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
+        guard fd >= 0 else { throw failure("create", temp) }
+        var renamed = false
+        defer { if !renamed { _ = unlink(temp.path) } }
+
+        do {
+            // The umask may have removed bits we were asked to keep.
+            guard fchmod(fd, mode) == 0 else { throw failure("set permissions on", temp) }
+            try writeAll(fd, data, path: temp)
+            guard fsync(fd) == 0 else { throw failure("flush", temp) }
+        } catch {
+            _ = close(fd)
+            throw error
+        }
+        guard close(fd) == 0 else { throw failure("close", temp) }
+        guard rename(temp.path, url.path) == 0 else { throw failure("replace", url) }
+        renamed = true
     }
 
-    /// Modification date, used by the server to notice settings changes.
-    public func modificationDate() -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
+    /// The POSIX permission bits of an existing file (following symlinks), or `nil`.
+    public static func permissions(of url: URL) -> Int? {
+        let path = url.resolvingSymlinksInPath().path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+            let number = attributes[.posixPermissions] as? NSNumber
+        else { return nil }
+        return number.intValue & 0o777
+    }
+
+    private static func writeAll(_ fd: Int32, _ data: Data, path: URL) throws {
+        guard !data.isEmpty else { return }
+        try data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) throws in
+            var offset = 0
+            while offset < buf.count {
+                #if canImport(Darwin)
+                    let n = Darwin.write(fd, buf.baseAddress! + offset, buf.count - offset)
+                #else
+                    let n = Glibc.write(fd, buf.baseAddress! + offset, buf.count - offset)
+                #endif
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw SecureFile.failure("write", path)
+                }
+                offset += n
+            }
+        }
+    }
+
+    private static func failure(_ action: String, _ url: URL) -> SecureFileError {
+        let code = errno
+        return SecureFileError("Could not \(action) \(url.path): \(String(cString: strerror(code))) (errno \(code))")
     }
 }

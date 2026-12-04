@@ -79,13 +79,29 @@
 
         enum SaveError: LocalizedError {
             case message(String)
+            /// The user declined a confirmation; nothing was saved.
+            case cancelled
             var errorDescription: String? {
-                if case .message(let m) = self { return m }
-                return nil
+                switch self {
+                case .message(let m): return m
+                case .cancelled: return "Not saved."
+                }
             }
         }
 
-        /// Validates and saves settings. `token` is nil/empty to keep the saved one.
+        static let changedSiteNeedsToken =
+            "You changed the Jira address — paste the API token again. The saved token is only ever sent to the address it was saved for."
+
+        /// `true` if the saved token may be used with `candidate`: either a new
+        /// token was typed, or the candidate is the same site (scheme, host and
+        /// port) as the saved settings.
+        nonisolated static func mayUseSavedToken(savedURL: String, candidate: URL, typedToken: String) -> Bool {
+            !typedToken.isEmpty || SiteSafety.isSameSite(savedURL: savedURL, newURL: candidate)
+        }
+
+        /// Validates and saves settings. `token` is nil/empty to keep the saved
+        /// one (only allowed while the Jira address stays on the same site).
+        /// Throws `SaveError.cancelled` if the user declines a confirmation.
         func save(_ newConfig: AppConfig, token: String?) throws {
             var cfg = newConfig
             let url = try JiraURL.normalize(cfg.jiraURL)
@@ -100,6 +116,18 @@
             if trimmedToken.isEmpty && !hasToken {
                 throw SaveError.message("Paste your API token.")
             }
+            if trimmedToken.isEmpty && !Self.mayUseSavedToken(savedURL: config.jiraURL, candidate: url, typedToken: trimmedToken) {
+                throw SaveError.message(Self.changedSiteNeedsToken)
+            }
+            // Plain http: ask, unless this exact address was already saved
+            // (and so already confirmed).
+            if SiteSafety.sendsCredentialsUnencrypted(url) && config.jiraURL != cfg.jiraURL {
+                let ok = confirm(
+                    title: "Use an unencrypted connection?",
+                    message: "\(url.absoluteString) starts with http://, not https://. Your API token or password would be sent over the network unencrypted, where others on the same network could read it.\n\nUse the https:// address if your Jira has one.",
+                    confirmTitle: "Use http:// Anyway", destructive: true)
+                guard ok else { throw SaveError.cancelled }
+            }
             if !cfg.allowDelete || cfg.accessMode == .readOnly { cfg.allowDelete = false }
             try configStore.save(cfg)
             if !trimmedToken.isEmpty { try tokenStore.saveToken(trimmedToken) }
@@ -111,7 +139,13 @@
             let url: URL
             do { url = try JiraURL.normalize(candidate.jiraURL) } catch { return .failed(error.localizedDescription) }
             var secret = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if secret.isEmpty { secret = ((try? tokenStore.readToken()) ?? nil) ?? "" }
+            if secret.isEmpty {
+                // Never send the saved token to a site other than the saved one.
+                guard Self.mayUseSavedToken(savedURL: config.jiraURL, candidate: url, typedToken: secret) else {
+                    return hasToken ? .failed(Self.changedSiteNeedsToken) : .failed("Paste your API token first.")
+                }
+                secret = ((try? tokenStore.readToken()) ?? nil) ?? ""
+            }
             guard !secret.isEmpty else { return .failed("Paste your API token first.") }
             let settings = ConnectionSettings(
                 baseURL: url, deployment: candidate.deployment, authMethod: candidate.authMethod,
@@ -133,6 +167,13 @@
             }
             connection = .checking
             connection = await test(config, token: nil)
+        }
+
+        /// Records the outcome of a test of the *saved* settings (e.g. the one
+        /// the settings window runs right after saving), so the menu's
+        /// connection state is updated without a second request to Jira.
+        func recordConnectionResult(_ result: ConnectionState) {
+            connection = isConfigured ? result : .notConfigured
         }
 
         // MARK: - Access level (from the menu)
@@ -251,7 +292,8 @@
 
         func openLogFolder() {
             let dir = AppPaths.logDirectory()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             NSWorkspace.shared.open(dir)
         }
 

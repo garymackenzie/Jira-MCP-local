@@ -98,16 +98,18 @@ public enum JiraFormat {
             let ps = parent["fields"]?["summary"]?.stringValue
             out["parent"] = .string(ps.map { "\(pk): \($0)" } ?? pk)
         }
-        for field in extraFields where !knownFields.contains(field) {
+        // Default fields are already shown above under friendlier names; any
+        // other requested field (custom or standard, e.g. components) is added
+        // in simplified form (ADF rich text becomes plain text).
+        let alreadyShown = Set(defaultSearchFields)
+        for field in extraFields where !alreadyShown.contains(field) {
             if let v = f[field], !v.isNull { out[field] = simplify(v) }
         }
         return JSONValue.object(out).compacted()
     }
 
     /// Detailed view of a single issue.
-    public static func issueDetail(
-        _ issue: JSONValue, baseURL: URL, commentLimit: Int = 10, includeAllFields: Bool = true
-    ) -> JSONValue {
+    public static func issueDetail(_ issue: JSONValue, baseURL: URL, commentLimit: Int = 10) -> JSONValue {
         let f = issue["fields"] ?? [:]
         guard case .object(var out) = issueSummary(issue, baseURL: baseURL) else { return issue }
         out["id"] = issue["id"]
@@ -184,17 +186,15 @@ public enum JiraFormat {
             out["recentChanges"] = .array(changelog.suffix(20).map(history))
         }
 
-        if includeAllFields {
-            let fieldNames = issue["names"]?.objectValue ?? [:]
-            var custom: [String: JSONValue] = [:]
-            for (k, v) in f.objectValue ?? [:] where !knownFields.contains(k) && !v.isNull {
-                let simplified = simplify(v)
-                if case .array(let a) = simplified, a.isEmpty { continue }
-                let label = fieldNames[k]?.stringValue.map { "\($0) (\(k))" } ?? k
-                custom[label] = simplified
-            }
-            if !custom.isEmpty { out["otherFields"] = .object(custom) }
+        let fieldNames = issue["names"]?.objectValue ?? [:]
+        var custom: [String: JSONValue] = [:]
+        for (k, v) in f.objectValue ?? [:] where !knownFields.contains(k) && !v.isNull {
+            let simplified = simplify(v)
+            if case .array(let a) = simplified, a.isEmpty { continue }
+            let label = fieldNames[k]?.stringValue.map { "\($0) (\(k))" } ?? k
+            custom[label] = simplified
         }
+        if !custom.isEmpty { out["otherFields"] = .object(custom) }
         return JSONValue.object(out).compacted()
     }
 

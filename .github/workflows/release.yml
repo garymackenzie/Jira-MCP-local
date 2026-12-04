@@ -1,6 +1,7 @@
 name: Release
 
 # Push a tag like v1.0.0 to build the app and attach it to a GitHub release.
+# The tagged commit must already be on main, and the tag must match VERSION.
 #
 # Optional signing/notarization (recommended for distributing to others) —
 # add these repository secrets:
@@ -9,14 +10,16 @@ name: Release
 #   CODESIGN_IDENTITY         e.g. "Developer ID Application: Jane Doe (ABCDE12345)"
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   (for notarization)
 # Without them the app is ad-hoc signed and users must approve it in
-# System Settings → Privacy & Security the first time (see README).
+# System Settings → Privacy & Security the first time (see README). The job
+# then emits a warning and the release notes say so explicitly.
 
 on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the release job below gets contents: write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
@@ -25,16 +28,21 @@ jobs:
     # v*, required reviewer). Repository-level secrets also still work.
     environment: release
     timeout-minutes: 45
+    permissions:
+      contents: write # create the GitHub release and upload assets
     env:
       HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       HAS_NOTARY: ${{ secrets.APPLE_APP_PASSWORD != '' }}
     steps:
       # This repository uses Git's SHA-256 object format, which
       # actions/checkout doesn't support yet, so check out with plain git.
+      # The fetch is not shallow, so the tag's full history is available for
+      # the ancestry check below.
       - name: Check out
         env:
           TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           git config --global --add safe.directory "$PWD"
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -42,6 +50,21 @@ jobs:
           git -c http.extraheader="$AUTH" fetch -q --tags origin "$GITHUB_REF"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
+
+      - name: Check tag is on main
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          # Full (non-shallow) fetch of main so merge-base can walk its history.
+          git -c http.extraheader="$AUTH" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+          if git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "Tagged commit $(git rev-parse HEAD) is on main."
+          else
+            echo "::error::Tag ${GITHUB_REF_NAME} points at $(git rev-parse HEAD), which is not on main. Merge to main first, then tag a commit on main."
+            exit 1
+          fi
 
       - name: Check tag matches VERSION
         run: test "v$(tr -d '[:space:]' < VERSION)" = "${GITHUB_REF_NAME}"
@@ -55,16 +78,19 @@ jobs:
           P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
+          set -euo pipefail
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # Only codesign may use the private key (not every process, as -A would allow).
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Lets codesign use the key without an interactive prompt.
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/cert.p12"
 
       - name: Store notarization credentials
         if: ${{ env.HAS_NOTARY == 'true' }}
@@ -73,6 +99,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          set -euo pipefail
           xcrun notarytool store-credentials jira-mcp-notary \
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
           echo "NOTARY_PROFILE=jira-mcp-notary" >> "$GITHUB_ENV"
@@ -83,9 +110,77 @@ jobs:
           UNIVERSAL: "1"
         run: scripts/build-app.sh
 
+      - name: Checksum
+        id: checksum
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          ZIP_NAME="JiraMCP-${VERSION}.zip"
+          test -f "dist/$ZIP_NAME"
+          # Bare filename in the .sha256 file so `shasum -a 256 -c` works
+          # in the download folder.
+          (cd dist && shasum -a 256 "$ZIP_NAME" > "$ZIP_NAME.sha256" && shasum -a 256 -c "$ZIP_NAME.sha256")
+          SHA256="$(cut -d ' ' -f 1 < "dist/$ZIP_NAME.sha256")"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      # Checks the built app itself rather than trusting which secrets exist.
+      - name: Determine signing status
+        id: signing
+        run: |
+          set -uo pipefail
+          APP=dist/JiraMCP.app
+          if codesign -dvv "$APP" 2>&1 | grep -q '^Authority=Developer ID Application:' \
+             && xcrun stapler validate "$APP" > /dev/null 2>&1; then
+            echo "status=notarized" >> "$GITHUB_OUTPUT"
+            echo "App is signed with a Developer ID and the notarization ticket is stapled."
+          else
+            echo "status=unsigned" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Release is not notarized::This release is not signed with a Developer ID and notarized (signing secrets missing or incomplete). macOS will block it on first launch until users approve it; the release notes say so."
+          fi
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP_NAME: ${{ steps.checksum.outputs.zip_name }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+          SIGNING_STATUS: ${{ steps.signing.outputs.status }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/JiraMCP-*.zip \
-            --title "Jira MCP ${GITHUB_REF_NAME#v}" --generate-notes
+          set -euo pipefail
+          SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+          README_URL="$SERVER/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#option-a-download-the-app"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          if [ "$SIGNING_STATUS" = "notarized" ]; then
+            printf '%s\n\n' "**Signed and notarized.** This build is signed with a Developer ID certificate and notarized by Apple, so macOS opens it without a Gatekeeper warning." > "$NOTES"
+          else
+            {
+              printf '%s\n' "> [!WARNING]"
+              printf '%s\n' "> **This build is not signed with a Developer ID or notarized by Apple.** The first time you open it, macOS says it *\"can't be opened because Apple cannot check it\"*. To open it, go to **System Settings → Privacy & Security** and click **Open Anyway** (once), or run \`xattr -dr com.apple.quarantine /Applications/JiraMCP.app\`. Step-by-step instructions: [README → Download the app]($README_URL). Check the SHA-256 below before approving it."
+              printf '\n'
+            } > "$NOTES"
+          fi
+          {
+            printf '%s\n\n' "**SHA-256** of \`$ZIP_NAME\`:"
+            printf '%s\n' "\`\`\`"
+            printf '%s\n' "$SHA256"
+            printf '%s\n\n' "\`\`\`"
+            printf '%s\n\n' "Verify after downloading (in the folder with both files): \`shasum -a 256 -c $ZIP_NAME.sha256\`"
+            printf '%s\n\n' "---"
+          } >> "$NOTES"
+          # Per `gh release create --help`, text passed with --notes is
+          # prepended to the --generate-notes output.
+          gh release create "$GITHUB_REF_NAME" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" \
+            --verify-tag \
+            --title "Jira MCP ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --notes "$(cat "$NOTES")"
+
+      # Remove the temporary signing keychain even if an earlier step failed.
+      - name: Delete temporary keychain
+        if: ${{ always() }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [ -f "$KEYCHAIN" ]; then
+            security delete-keychain "$KEYCHAIN" || true
+          fi

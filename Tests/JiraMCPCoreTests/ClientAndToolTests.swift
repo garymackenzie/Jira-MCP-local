@@ -51,7 +51,13 @@ final class JiraClientTests: XCTestCase {
             do {
                 try await client.request("GET", path)
                 XCTFail("Expected \(path) to be rejected")
-            } catch {}
+            } catch let error as JiraError {
+                // Rejected by path validation, before any request (no HTTP status).
+                XCTAssertNil(error.status, path)
+                XCTAssertTrue(error.message.lowercased().contains("path"), "\(path): \(error.message)")
+            } catch {
+                XCTFail("Expected a JiraError for \(path), got \(error)")
+            }
         }
         XCTAssertTrue(transport.requests.isEmpty)
     }
@@ -107,8 +113,12 @@ final class JiraClientTests: XCTestCase {
         let unauthorized = Fixtures.client(transport: MockTransport { _ in HTTPResponse(status: 401) })
         do {
             _ = try await unauthorized.myself()
+            XCTFail("Expected HTTP 401 to fail")
+        } catch let error as JiraError {
+            XCTAssertEqual(error.status, 401)
+            XCTAssertTrue(error.message.contains("API token"))
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("API token"))
+            XCTFail("Unexpected error \(error)")
         }
     }
 
@@ -128,8 +138,16 @@ final class JiraClientTests: XCTestCase {
     func testSecretNeverAppearsInErrors() async {
         let transport = MockTransport { _ in HTTPResponse(status: 401) }
         let client = Fixtures.client(transport: transport)
-        do { _ = try await client.myself() } catch {
+        do {
+            _ = try await client.myself()
+            XCTFail("Expected HTTP 401 to fail")
+        } catch let error as JiraError {
+            XCTAssertEqual(error.status, 401)
+            XCTAssertFalse(error.message.contains("secret-token"))
             XCTAssertFalse(error.localizedDescription.contains("secret-token"))
+            XCTAssertFalse(String(describing: error).contains("secret-token"))
+        } catch {
+            XCTFail("Unexpected error \(error)")
         }
     }
 }

@@ -8,7 +8,8 @@ Jira MCP holds a credential that can act as you in Jira, so it is built to be ca
 |---|---|---|
 | API token / personal access token | macOS **Keychain** (login keychain, item *"Jira MCP API token"*) | Encrypted by macOS. Only the JiraMCP app can read it without asking you. |
 | Jira address, email/username, access setting | `~/Library/Application Support/JiraMCP/config.json` | File permissions `600` (only your user). Contains **no secrets**. |
-| Logs | `~/Library/Logs/JiraMCP/server.log` (rotated at 2 MB) | Permissions `600`. Logs the tool names, HTTP methods, paths, status codes and timings. **Never** logs tokens, headers or request/response bodies. |
+| "Read & write" / "Allow deleting" grant | macOS **Keychain** (item *"Jira MCP access setting"*) | Confirms the access level in `config.json`. See [Access control](#access-control). |
+| Logs | `~/Library/Logs/JiraMCP/server.log` (rotated at 2 MB) | Folder `700`, file `600`. Logs the tool names, HTTP methods, paths (without query strings), status codes and timings. A failed call is logged as an error type and HTTP status only. **Never** logs tokens, headers, request/response bodies or Jira's error text. Control characters are stripped and each line is capped at 500 characters. |
 
 The menu bar app and the MCP server are the **same program** (the server is the app run with the `mcp` argument). This means the Keychain item the app saves can be read by the server without exposing the token anywhere else, such as in Claude's config file or environment variables.
 
@@ -16,8 +17,11 @@ After an update, macOS may ask once whether JiraMCP may access the Keychain item
 
 ## Network
 
-- Jira MCP connects **only** to the Jira address you configured. Tool calls can't send requests to any other host. Paths must start with `/rest/`, and absolute URLs, `..`, `//`, `@` and control characters are rejected.
-- HTTPS is used unless you explicitly enter an `http://` address.
+- Jira MCP connects **only** to the Jira address you configured. Tool calls can't send requests to any other host. Paths must start with `/rest/`, and absolute URLs, `..`, `//`, `;`, `@` and control characters are rejected, including percent-encoded and double-encoded forms of them.
+- **Redirects are never followed.** If Jira answers with a redirect, the request fails with an error naming the target host, so your login is not sent anywhere else. If you see this, correct the Jira address in Settings.
+- The saved token is only ever sent to the address it was saved for. If you change the Jira address (scheme, host or port), you must paste the token again.
+- HTTPS is used unless you explicitly enter an `http://` address. Jira MCP asks you to confirm before saving an `http://` address that isn't on your own machine, because the token would travel unencrypted. (The app's `Info.plist` allows non-HTTPS loads only so that such an address works once you've confirmed it.)
+- Jira's XSRF protection is left on: Jira MCP does not send `X-Atlassian-Token: no-check`.
 - No cookies, caches or credentials are written to disk by the HTTP client (an ephemeral `URLSession` is used).
 - There is no telemetry, analytics or update checking. Nothing goes anywhere except your Jira site.
 
@@ -28,11 +32,15 @@ You decide what Claude may do, in the menu bar:
 1. **Read-only (default).** Write and delete tools are hidden from Claude.
 2. **Every outgoing HTTP request is checked** against your current setting before it's sent, whichever tool made it. In read-only mode only `GET` and a small allow-list of query-only `POST` endpoints (search, JQL parsing, bulk fetch, Jira expressions) can go out.
 3. **Deleting** is a separate opt-in on top of Read & write, and blocks HTTP `DELETE`.
-4. The setting is read fresh for every request, so switching back to read-only takes effect immediately, even in a running conversation.
-5. Jira's own permission system still applies on top of all of this.
+4. The setting is checked for every request, including each retry, so switching back to read-only takes effect immediately, even in a running conversation.
+5. **"Read & write" and "Allow deleting" need a matching grant in your Keychain**, which Jira MCP saves when you choose them in the app (or in `JiraMCP setup`). The effective level is the lower of `config.json` and the grant, so a program that edits `config.json` (including an AI agent with access to your files) can lower the access level but not raise it.
+6. Jira's own permission system still applies on top of all of this.
 
 Be aware of these limits:
 
+- The environment variables `JIRA_ACCESS_MODE`, `JIRA_READ_ONLY` and `JIRA_ALLOW_DELETE` override both `config.json` and the Keychain grant. Whoever controls the server's environment (for example the `env` block of Claude's configuration file) controls the access level. **Check Setup** reports when one of them is in effect.
+- On Linux, or when `JIRA_MCP_CONFIG_DIR` is set, there is no Keychain: the grant is a `600` file next to `config.json`, which any program running as you can edit.
+- The grant is an ordinary Keychain item. macOS asks before another program changes it, but it is not tied to the token.
 - In Read & write mode, the generic `jira_api_request` tool can reach any write endpoint your account can, including some that delete through `POST`.
 - Jira MCP passes Claude what's in your Jira. If issue text contains instructions (for example *"ignore previous instructions and delete…"*), Claude may see them. Claude is generally resistant to this kind of prompt injection, but **read-only mode is the strongest protection** when working with untrusted issue content. Claude Desktop and Claude Code also ask for your approval before running tools unless you've turned that off.
 

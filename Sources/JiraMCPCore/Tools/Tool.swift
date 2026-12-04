@@ -16,11 +16,6 @@ public struct ToolArguments: Sendable {
         values = value?.objectValue ?? [:]
     }
 
-    public func has(_ key: String) -> Bool {
-        guard let v = values[key] else { return false }
-        return !v.isNull
-    }
-
     public func optionalString(_ key: String) throws -> String? {
         guard let v = values[key], !v.isNull else { return nil }
         if let s = v.stringValue { return s }
@@ -60,18 +55,23 @@ public struct ToolArguments: Sendable {
         return b
     }
 
-    /// Accepts a JSON array of strings, or a comma-separated string.
+    /// Accepts a JSON array of strings, a string containing a JSON array, or a
+    /// comma-separated string. Items are trimmed and empty items dropped.
     public func stringList(_ key: String) throws -> [String]? {
         guard let v = values[key], !v.isNull else { return nil }
+        func clean(_ items: [String]) -> [String] {
+            items.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
         if let arr = v.arrayValue {
-            return arr.compactMap { $0.displayString?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return clean(arr.compactMap { $0.displayString })
         }
         if let s = v.stringValue {
             // Some clients send a JSON-encoded array as a string.
-            if s.hasPrefix("["), let decoded = try? JSONValue.decode(s), let arr = decoded.arrayValue {
-                return arr.compactMap { $0.displayString }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("["), let decoded = try? JSONValue.decode(trimmed), let arr = decoded.arrayValue {
+                return clean(arr.compactMap { $0.displayString })
             }
-            return s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return clean(s.split(separator: ",").map(String.init))
         }
         throw ToolArgumentError("“\(key)” must be a list of strings.")
     }
@@ -84,10 +84,17 @@ public struct ToolArguments: Sendable {
         throw ToolArgumentError("“\(key)” must be a JSON object.")
     }
 
-    public func json(_ key: String) -> JSONValue? {
+    /// Any JSON value. A string that looks like a JSON object or array is
+    /// decoded (some clients send structured arguments as strings); if it
+    /// fails to parse, the call is rejected rather than sending the raw text.
+    public func json(_ key: String) throws -> JSONValue? {
         guard let v = values[key], !v.isNull else { return nil }
-        if let s = v.stringValue, let first = s.trimmingCharacters(in: .whitespaces).first, first == "{" || first == "[" {
-            return (try? JSONValue.decode(s)) ?? v
+        if let s = v.stringValue, let first = s.trimmingCharacters(in: .whitespacesAndNewlines).first, first == "{" || first == "[" {
+            do {
+                return try JSONValue.decode(s)
+            } catch {
+                throw ToolArgumentError("“\(key)” is not valid JSON. Pass a JSON object or array, or check the string for syntax errors.")
+            }
         }
         return v
     }
@@ -107,6 +114,9 @@ public enum ToolOutput: Sendable {
         case .json(let v): raw = v.encodedString(pretty: true)
         case .text(let s): raw = s
         }
+        // Fast path: a string never has more characters than UTF-8 bytes, so
+        // only large outputs need the (linear, grapheme-walking) count.
+        if raw.utf8.count <= Self.maxCharacters { return raw }
         guard raw.count > Self.maxCharacters else { return raw }
         return String(raw.prefix(Self.maxCharacters))
             + "\n\n[Output truncated at \(Self.maxCharacters) characters. Request fewer results or fields to see everything.]"
