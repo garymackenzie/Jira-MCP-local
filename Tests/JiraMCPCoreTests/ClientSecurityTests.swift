@@ -64,9 +64,10 @@ final class ClientSecurityTests: XCTestCase {
             client.api("project/\(JiraClient.segment("My Project"))"),
             client.api("issue/ABC-1/comment/\(JiraClient.segment("10 01"))"),
             client.api("project/\(JiraClient.segment("x+y,z"))"),
-            client.api("project/\(JiraClient.segment("Café"))"),
             client.api("project/\(JiraClient.segment("€uro"))"),
         ]
+        // Unescaped non-ASCII letters (segment() keeps them) pass validation.
+        XCTAssertNoThrow(try JiraClient.validate(path: client.api("project/\(JiraClient.segment("Café"))")))
         for path in paths {
             XCTAssertNoThrow(try JiraClient.validate(path: path), path)
             try await client.request("GET", path)
@@ -149,15 +150,17 @@ final class ClientSecurityTests: XCTestCase {
         // actually satisfy the requirement (and a default that follows
         // redirects were used instead).
         #if canImport(FoundationNetworking)
-            delegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: target)) { request in
-                captured.called = true
-                captured.request = request
-            }
+            delegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: target),
+                completionHandler: { request in
+                    captured.called = true
+                    captured.request = request
+                })
         #else
-            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: target)) { request in
-                captured.called = true
-                captured.request = request
-            }
+            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: target),
+                completionHandler: { request in
+                    captured.called = true
+                    captured.request = request
+                })
         #endif
         XCTAssertTrue(captured.called)
         XCTAssertNil(captured.request)
@@ -224,7 +227,7 @@ final class ClientSecurityTests: XCTestCase {
     func testURLSessionTransportDoesNotStartWhenAlreadyCancelled() async {
         let transport = URLSessionTransport(timeout: 5)
         let request = HTTPRequest(method: "GET", url: URL(string: "https://127.0.0.1:9/rest/api/2/myself")!)
-        let task = Task { () -> HTTPResponse in
+        let task = Task { () async throws -> HTTPResponse in
             withUnsafeCurrentTask { $0?.cancel() }
             return try await transport.send(request)
         }

@@ -57,7 +57,14 @@ public struct ConfigurationError: Error, LocalizedError, Equatable {
 /// | `JIRA_PERSONAL_TOKEN` | Server/DC personal access token (bearer auth) |
 /// | `JIRA_DEPLOYMENT` | `cloud` or `datacenter` (guessed from the URL if absent) |
 /// | `JIRA_ACCESS_MODE` | `read-only` (default) or `read-write` |
+/// | `JIRA_READ_ONLY` | `true`/`false`; used when `JIRA_ACCESS_MODE` is not set |
 /// | `JIRA_ALLOW_DELETE` | `true` to allow deleting issues (needs read-write) |
+///
+/// Without those access variables, the access level in `config.json` is
+/// capped at the level confirmed in the app (see `AccessGrant`). When set,
+/// the access variables are authoritative: they are the documented headless
+/// setup, and whoever can set the server's environment controls it anyway.
+/// `Diagnostics` reports when they override the saved setting.
 public struct SettingsResolver: Sendable {
     public let configStore: ConfigStore
     public let tokenStore: TokenStore
@@ -78,10 +85,53 @@ public struct SettingsResolver: Sendable {
         return v
     }
 
-    /// The saved config with environment overrides applied. Never throws:
-    /// an unreadable file yields defaults (which are read-only).
+    /// `JIRA_ACCESS_MODE`, or else `JIRA_READ_ONLY`, if set to something usable.
+    private func environmentAccessMode() -> (mode: AccessMode, variable: String)? {
+        if let mode = env("JIRA_ACCESS_MODE")?.lowercased() {
+            return (mode.replacingOccurrences(of: "_", with: "-") == "read-write" ? .readWrite : .readOnly, "JIRA_ACCESS_MODE")
+        }
+        if let ro = env("JIRA_READ_ONLY").flatMap({ JSONValue.string($0).boolValue }) {
+            return (ro ? .readOnly : .readWrite, "JIRA_READ_ONLY")
+        }
+        return nil
+    }
+
+    private func environmentAllowDelete() -> Bool? {
+        env("JIRA_ALLOW_DELETE").flatMap { JSONValue.string($0).boolValue }
+    }
+
+    /// Names of the environment variables currently overriding the access
+    /// level saved in the app (empty if none).
+    public func accessEnvironmentOverrides() -> [String] {
+        var names: [String] = []
+        if let mode = environmentAccessMode() { names.append(mode.variable) }
+        if environmentAllowDelete() != nil { names.append("JIRA_ALLOW_DELETE") }
+        return names
+    }
+
+    /// The saved config with environment overrides applied, its access level
+    /// capped at the confirmed grant. Never throws: an unreadable file or
+    /// grant yields defaults (which are read-only).
     public func effectiveConfig() -> AppConfig {
-        var config = ((try? configStore.load()) ?? nil) ?? AppConfig()
+        resolve(verified: true)
+    }
+
+    /// Non-nil when the saved settings ask for more access than has been
+    /// confirmed in the app, so less is in effect.
+    public func accessLimitedByGrant() -> (requested: AccessGrant, allowed: AccessGrant)? {
+        let allowed = AccessGrant(config: resolve(verified: true))
+        let requested = AccessGrant(config: resolve(verified: false))
+        return requested > allowed ? (requested, allowed) : nil
+    }
+
+    private func resolve(verified: Bool) -> AppConfig {
+        let loaded: AppConfig?
+        if verified {
+            loaded = try? configStore.load()
+        } else {
+            loaded = try? configStore.loadUnverified()
+        }
+        var config = loaded ?? AppConfig()
 
         if let url = env("JIRA_URL") {
             config.jiraURL = url
@@ -94,12 +144,10 @@ public struct SettingsResolver: Sendable {
                 config.deployment = JiraURL.guessDeployment(for: normalized)
             }
         }
-        if let mode = env("JIRA_ACCESS_MODE")?.lowercased() {
-            config.accessMode = mode.replacingOccurrences(of: "_", with: "-") == "read-write" ? .readWrite : .readOnly
-        } else if let ro = env("JIRA_READ_ONLY").flatMap({ JSONValue.string($0).boolValue }) {
-            config.accessMode = ro ? .readOnly : .readWrite
+        if let mode = environmentAccessMode() {
+            config.accessMode = mode.mode
         }
-        if let del = env("JIRA_ALLOW_DELETE").flatMap({ JSONValue.string($0).boolValue }) {
+        if let del = environmentAllowDelete() {
             config.allowDelete = del
         }
         return config
