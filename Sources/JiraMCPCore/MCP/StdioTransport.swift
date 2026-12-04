@@ -54,20 +54,36 @@ public enum StdioServerRunner {
         timer.setEventHandler { Task { await server.checkForToolListChanges() } }
         timer.resume()
 
-        let group = DispatchGroup()
+        // One ordered consumer: the reader thread only queues lines, and a
+        // single task hands them to the server one at a time, in order. The
+        // server answers most messages at once and runs tool calls
+        // concurrently, so a slow tool call does not hold up later messages
+        // (such as a cancellation of that call).
+        var capturedContinuation: AsyncStream<String>.Continuation?
+        let lines = AsyncStream<String> { capturedContinuation = $0 }
+        guard let continuation = capturedContinuation else {
+            fatalError("AsyncStream did not provide a continuation")
+        }
+        let drained = DispatchSemaphore(value: 0)
+        Task.detached {
+            for await line in lines {
+                await server.receive(line: line)
+            }
+            // stdin closed: let in-flight requests finish.
+            await server.waitUntilIdle()
+            drained.signal()
+        }
+
         Thread.detachNewThread {
             while let line = readLine(strippingNewline: true) {
                 if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-                group.enter()
-                Task {
-                    await server.handle(line: line)
-                    group.leave()
-                }
+                continuation.yield(line)
             }
-            // stdin closed: the client has disconnected. Let in-flight
-            // requests finish (briefly), then exit.
+            // stdin closed: the client has disconnected. Let queued and
+            // in-flight requests finish (briefly), then exit.
             Log.shared.info("stdin closed; shutting down")
-            _ = group.wait(timeout: .now() + 5)
+            continuation.finish()
+            _ = drained.wait(timeout: .now() + 5)
             timer.cancel()
             Log.shared.flush()
             exit(0)

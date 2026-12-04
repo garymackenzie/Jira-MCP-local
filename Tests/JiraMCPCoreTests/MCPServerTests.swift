@@ -27,14 +27,25 @@ final class OutputCollector: @unchecked Sendable {
 }
 
 final class MCPServerTests: XCTestCase {
+    /// A server that has already answered `initialize` (with
+    /// `protocolVersion`, unless that is nil), with the output cleared.
     private func makeServer(
         policy: AccessPolicy = .readOnly,
-        transport: MockTransport = MockTransport { _ in .json(["displayName": "Ann", "accountId": "1"]) }
-    ) -> (MCPServer, OutputCollector, PolicyBox) {
+        transport: MockTransport = MockTransport { _ in .json(["displayName": "Ann", "accountId": "1"]) },
+        protocolVersion: String? = MCPServer.supportedProtocolVersions[0]
+    ) async -> (MCPServer, OutputCollector, PolicyBox) {
         let box = PolicyBox(policy)
         let client = Fixtures.client(transport: transport, policy: box)
         let output = OutputCollector()
         let server = MCPServer(provider: MockProvider(jiraClient: client, box: box), send: { output.append($0) })
+        if let protocolVersion {
+            let initialize: JSONValue = [
+                "jsonrpc": "2.0", "id": "setup", "method": "initialize",
+                "params": ["protocolVersion": .string(protocolVersion), "capabilities": [:], "clientInfo": ["name": "test", "version": "1"]],
+            ]
+            await server.handle(line: initialize.encodedString())
+            output.clear()
+        }
         return (server, output, box)
     }
 
@@ -48,7 +59,7 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testInitializeNegotiatesVersion() async throws {
-        let (server, output, _) = makeServer()
+        let (server, output, _) = await makeServer(protocolVersion: nil)
         let response = await request(
             server, output, id: 1, method: "initialize",
             params: ["protocolVersion": "2025-06-18", "capabilities": [:], "clientInfo": ["name": "test", "version": "1"]])
@@ -63,7 +74,7 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testToolsListDependsOnPolicy() async throws {
-        let (server, output, box) = makeServer()
+        let (server, output, box) = await makeServer()
         let readOnly = await request(server, output, id: 1, method: "tools/list")
         let roNames = (readOnly?["result"]?["tools"]?.arrayValue ?? []).compactMap { $0["name"]?.stringValue }
         XCTAssertTrue(roNames.contains("jira_get_issue"))
@@ -81,7 +92,7 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testToolCallReturnsContent() async throws {
-        let (server, output, _) = makeServer()
+        let (server, output, _) = await makeServer()
         let response = await request(server, output, id: 3, method: "tools/call", params: ["name": "jira_whoami", "arguments": [:]])
         let result = try XCTUnwrap(response?["result"])
         XCTAssertEqual(result["isError"], false)
@@ -92,7 +103,7 @@ final class MCPServerTests: XCTestCase {
 
     func testWriteToolBlockedInReadOnlyEvenIfCalledDirectly() async throws {
         let transport = MockTransport()
-        let (server, output, _) = makeServer(transport: transport)
+        let (server, output, _) = await makeServer(transport: transport)
         let response = await request(
             server, output, id: 4, method: "tools/call",
             params: ["name": "jira_add_comment", "arguments": ["issue_key": "A-1", "body": "hi"]])
@@ -102,14 +113,14 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testToolErrorsAreReportedAsResults() async throws {
-        let (server, output, _) = makeServer(transport: MockTransport { _ in HTTPResponse(status: 401) })
+        let (server, output, _) = await makeServer(transport: MockTransport { _ in HTTPResponse(status: 401) })
         let response = await request(server, output, id: 5, method: "tools/call", params: ["name": "jira_whoami"])
         XCTAssertEqual(response?["result"]?["isError"], true)
         XCTAssertNil(response?["error"])
     }
 
     func testProtocolErrors() async throws {
-        let (server, output, _) = makeServer()
+        let (server, output, _) = await makeServer()
         await server.handle(line: "{not json")
         XCTAssertEqual(output.messages.last?["error"]?["code"], -32700)
 
@@ -124,13 +135,13 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testNotificationsGetNoResponse() async {
-        let (server, output, _) = makeServer()
+        let (server, output, _) = await makeServer()
         await server.handle(line: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
         XCTAssertTrue(output.messages.isEmpty)
     }
 
     func testListChangedNotificationWhenPolicyChanges() async {
-        let (server, output, box) = makeServer()
+        let (server, output, box) = await makeServer()
         await server.handle(line: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
         await server.checkForToolListChanges()
         XCTAssertTrue(output.messages.isEmpty)
@@ -143,7 +154,8 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testBatchRequests() async {
-        let (server, output, _) = makeServer()
+        // Batches exist only in protocol versions before 2025-06-18.
+        let (server, output, _) = await makeServer(protocolVersion: "2025-03-26")
         await server.handle(line: #"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#)
         XCTAssertEqual(output.messages.last?.arrayValue?.count, 2)
     }

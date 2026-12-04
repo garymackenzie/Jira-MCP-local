@@ -183,9 +183,10 @@ extension JiraClient {
     /// Formats a date the way Jira expects worklog timestamps
     /// (`2024-01-31T09:00:00.000+0000`, always in UTC).
     static func jiraTimestamp(_ date: Date) -> String {
-        // Whole milliseconds since the epoch, floored, so the seconds and
-        // millisecond parts are consistent with each other.
-        let millis = Int64((date.timeIntervalSince1970 * 1000).rounded(.down))
+        // Whole milliseconds since the epoch (rounded, so a parsed ".123"
+        // doesn't become ".122" through floating-point error), split into
+        // seconds and milliseconds.
+        let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
         var seconds = millis / 1000
         var ms = millis % 1000
         if ms < 0 {

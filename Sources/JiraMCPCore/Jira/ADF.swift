@@ -270,8 +270,9 @@ public enum ADF {
         /// the caller starts a separate list. More deeply indented items form
         /// a nested list:
         /// - in bullet/ordered lists it goes inside the previous item, after
-        ///   its paragraph. ADF does not allow task lists there, so nested
-        ///   `- [ ]` lines stay bullet items with literal text;
+        ///   its paragraph. Task lists inside list items are not valid in
+        ///   every ADF schema version, so nested `- [ ]` lines stay bullet
+        ///   items with literal text (which renders back identically);
         /// - in task lists only nested task items are possible (a nested
         ///   taskList directly inside the taskList); anything else ends the
         ///   task list and is parsed as a list of its own.
