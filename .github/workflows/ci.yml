@@ -55,7 +55,7 @@ jobs:
           dist/JiraMCP.app/Contents/MacOS/JiraMCP --version
           scripts/smoke-test.sh dist/JiraMCP.app/Contents/MacOS/JiraMCP
           lipo -info dist/JiraMCP.app/Contents/MacOS/JiraMCP
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: JiraMCP-app
           path: dist/*.zip
@@ -171,7 +171,7 @@ jobs:
             sleep 0.4
           done
           osascript -e 'tell application id "local.jiramcp.JiraMCP" to quit' || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-screenshots
           path: shots/
