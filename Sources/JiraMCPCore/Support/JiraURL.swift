@@ -55,13 +55,14 @@ public enum JiraURL {
         components.password = nil
 
         var path = components.path
-        let lower = path.lowercased()
-        // Find the earliest UI marker and cut the path there.
+        // Find the earliest UI marker and cut the path there. The search runs
+        // case-insensitively on the original string, so the resulting index is
+        // always valid for `path` (lowercasing can change a string's length).
         var cut: String.Index?
         for marker in uiPathMarkers {
-            if let range = lower.range(of: marker) {
-                let idx = path.index(path.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: range.lowerBound))
-                if cut == nil || idx < cut! { cut = idx }
+            if let range = path.range(of: marker, options: .caseInsensitive) {
+                if let current = cut, current <= range.lowerBound { continue }
+                cut = range.lowerBound
             }
         }
         if let cut { path = String(path[..<cut]) }

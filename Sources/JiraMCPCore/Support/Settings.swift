@@ -88,10 +88,12 @@ public struct SettingsResolver: Sendable {
     /// `JIRA_ACCESS_MODE`, or else `JIRA_READ_ONLY`, if set to something usable.
     private func environmentAccessMode() -> (mode: AccessMode, variable: String)? {
         if let mode = env("JIRA_ACCESS_MODE")?.lowercased() {
-            return (mode.replacingOccurrences(of: "_", with: "-") == "read-write" ? .readWrite : .readOnly, "JIRA_ACCESS_MODE")
+            let value: AccessMode = mode.replacingOccurrences(of: "_", with: "-") == "read-write" ? .readWrite : .readOnly
+            return (mode: value, variable: "JIRA_ACCESS_MODE")
         }
         if let ro = env("JIRA_READ_ONLY").flatMap({ JSONValue.string($0).boolValue }) {
-            return (ro ? .readOnly : .readWrite, "JIRA_READ_ONLY")
+            let value: AccessMode = ro ? .readOnly : .readWrite
+            return (mode: value, variable: "JIRA_READ_ONLY")
         }
         return nil
     }
@@ -121,7 +123,8 @@ public struct SettingsResolver: Sendable {
     public func accessLimitedByGrant() -> (requested: AccessGrant, allowed: AccessGrant)? {
         let allowed = AccessGrant(config: resolve(verified: true))
         let requested = AccessGrant(config: resolve(verified: false))
-        return requested > allowed ? (requested, allowed) : nil
+        guard requested > allowed else { return nil }
+        return (requested: requested, allowed: allowed)
     }
 
     private func resolve(verified: Bool) -> AppConfig {
