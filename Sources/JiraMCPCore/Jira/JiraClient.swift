@@ -63,17 +63,91 @@ public final class JiraClient: @unchecked Sendable {
 
     /// Only relative `/rest/...` paths on the configured site are allowed, so a
     /// tool call can never send the user's credentials to another host.
+    ///
+    /// The checks are applied both to the raw path and to its percent-decoded
+    /// form, because servlet containers (Tomcat, which Jira runs on) decode and
+    /// normalise paths, so `/rest/%2e%2e/secure/...` would otherwise escape
+    /// `/rest/`. Percent-escapes are allowed only when they decode to harmless
+    /// characters (e.g. `%20` from `segment("A B")`); escapes that decode to
+    /// `.`, `/`, `\`, `;`, `%`, `?`, `#` or control characters are rejected,
+    /// which also rules out double encoding such as `%252e`.
     public static func validate(path: String) throws {
         guard path.hasPrefix("/rest/") else {
             throw JiraError(status: nil, message: "Path must start with /rest/ (for example /rest/api/2/myself). Got: \(path)")
         }
-        let forbidden = ["..", "//", "\\", "\r", "\n", "\t", " ", "#", "@"]
-        let pathOnly = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        if path.contains("://") {
+            throw JiraError(status: nil, message: "Absolute URLs are not allowed; pass a path relative to your Jira site.")
+        }
+        let pathOnly = pathPortion(of: path)
+        // ";" starts a path parameter (e.g. ";jsessionid=" or "..;/"), which
+        // Tomcat strips before routing.
+        let forbidden = ["..", "//", "\\", "\r", "\n", "\t", " ", "#", "@", ";"]
         for f in forbidden where pathOnly.contains(f) {
             throw JiraError(status: nil, message: "Path contains a disallowed sequence (\(f.debugDescription)): \(path)")
         }
-        if path.contains("://") {
-            throw JiraError(status: nil, message: "Absolute URLs are not allowed; pass a path relative to your Jira site.")
+        let decoded = try percentDecodedPath(pathOnly, original: path)
+        guard decoded.hasPrefix("/rest/") else {
+            throw JiraError(status: nil, message: "Path must start with /rest/ (for example /rest/api/2/myself). Got: \(path)")
+        }
+        for f in ["..", "//", "\\", ";", "?", "#"] where decoded.contains(f) {
+            throw JiraError(status: nil, message: "Path contains a disallowed encoded sequence (\(f.debugDescription)): \(path)")
+        }
+    }
+
+    /// The part of `path` before any inline query string.
+    static func pathPortion(of path: String) -> String {
+        guard let q = path.firstIndex(of: "?") else { return path }
+        return String(path[..<q])
+    }
+
+    /// Bytes that must never appear as the result of a percent-escape in a path.
+    private static let disallowedEscapedBytes: Set<UInt8> = Set(".%/\\;?#".utf8)
+
+    /// Percent-decodes `pathOnly`, rejecting malformed escapes, escapes that
+    /// decode to dangerous characters, and results that are not valid UTF-8
+    /// (e.g. overlong encodings such as `%c0%ae`). Because a decoded `%` is
+    /// rejected, the result is already stable: decoding it again would not
+    /// change it, so double/triple encoding cannot smuggle anything through.
+    static func percentDecodedPath(_ pathOnly: String, original: String) throws -> String {
+        func reject(_ reason: String) -> JiraError {
+            JiraError(status: nil, message: "Path contains \(reason): \(original)")
+        }
+        let bytes = Array(pathOnly.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            guard b == UInt8(ascii: "%") else {
+                out.append(b)
+                i += 1
+                continue
+            }
+            guard i + 2 < bytes.count, let hi = hexValue(bytes[i + 1]), let lo = hexValue(bytes[i + 2]) else {
+                throw reject("a malformed percent-escape")
+            }
+            let value: UInt8 = (hi << 4) | lo
+            if value < 0x20 || value == 0x7F || value == 0xC0 || value == 0xC1 || disallowedEscapedBytes.contains(value) {
+                throw reject("a disallowed percent-encoded character")
+            }
+            out.append(value)
+            i += 3
+        }
+        let decoded = String(decoding: out, as: UTF8.self)
+        // String(decoding:) repairs invalid UTF-8; if anything was repaired the
+        // bytes differ, and the path is rejected.
+        guard Array(decoded.utf8) == out else {
+            throw reject("percent-escapes that are not valid UTF-8")
+        }
+        return decoded
+    }
+
+    private static func hexValue(_ c: UInt8) -> UInt8? {
+        switch c {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return c - UInt8(ascii: "0")
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return c - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return c - UInt8(ascii: "A") + 10
+        default: return nil
         }
     }
 
@@ -97,8 +171,13 @@ public final class JiraClient: @unchecked Sendable {
         let encoded = Self.encodeQuery(query)
         let combined = [existingQuery, encoded.isEmpty ? nil : encoded].compactMap { $0 }.filter { !$0.isEmpty }
         if !combined.isEmpty { full += "?" + combined.joined(separator: "&") }
-        guard let url = URL(string: full), url.host == settings.baseURL.host else {
-            throw JiraError(status: nil, message: "Could not build a valid URL for \(path)")
+        let baseURL = settings.baseURL
+        guard let url = URL(string: full), baseURL.host != nil,
+            url.scheme?.lowercased() == baseURL.scheme?.lowercased(),
+            url.host?.lowercased() == baseURL.host?.lowercased(),
+            url.port == baseURL.port
+        else {
+            throw JiraError(status: nil, message: "Could not build a valid URL for \(Self.pathPortion(of: path))")
         }
         return url
     }
@@ -117,12 +196,14 @@ public final class JiraClient: @unchecked Sendable {
         // request, regardless of which tool asked for it.
         try policy().checkRequest(method: method, path: path)
 
+        // Only the path (never an inline query string, which may contain JQL,
+        // names or other user data) is written to the log.
+        let logPath = Self.pathPortion(of: path)
         let url = try makeURL(path: path, query: query)
         var headers: [String: String] = [
             "Authorization": settings.authorizationHeader,
             "Accept": "application/json",
             "User-Agent": Self.userAgent,
-            "X-Atlassian-Token": "no-check",
         ]
         var bodyData: Data?
         if let body {
@@ -135,34 +216,48 @@ public final class JiraClient: @unchecked Sendable {
         var attempt = 0
         while true {
             attempt += 1
+            // Before every attempt (i.e. also after every back-off sleep):
+            // stop if the caller was cancelled, and re-check the access policy
+            // so switching back to read-only stops a pending retry.
+            try Task.checkCancellation()
+            if attempt > 1 {
+                try policy().checkRequest(method: method, path: path)
+            }
             let started = Date()
             let response: HTTPResponse
             do {
                 response = try await transport.send(request)
             } catch {
                 if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-                Log.shared.warning("\(method) \(path) failed: \(error.localizedDescription)")
+                Log.shared.warning("\(method) \(logPath) failed: \(error.localizedDescription)")
                 if idempotent && attempt < maxAttempts {
                     await sleep(Double(attempt))
+                    try Task.checkCancellation()
                     continue
                 }
                 throw Self.networkError(error, baseURL: settings.baseURL)
             }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
-            Log.shared.debug("\(method) \(path) -> \(response.status) (\(ms) ms)")
+            Log.shared.debug("\(method) \(logPath) -> \(response.status) (\(ms) ms)")
 
             if (200..<300).contains(response.status) {
                 return try Self.decodeBody(response)
             }
 
+            if (300..<400).contains(response.status) {
+                Log.shared.info("\(method) \(logPath) -> HTTP \(response.status) (redirect not followed)")
+                throw Self.redirectError(response)
+            }
+
             let retryable = response.status == 429 || (idempotent && [502, 503, 504].contains(response.status))
             if retryable && attempt < maxAttempts {
                 let wait = min(30, Double(response.header("Retry-After") ?? "") ?? pow(2, Double(attempt)))
-                Log.shared.info("\(method) \(path) -> \(response.status); retrying in \(wait)s")
+                Log.shared.info("\(method) \(logPath) -> \(response.status); retrying in \(wait)s")
                 await sleep(wait)
+                try Task.checkCancellation()
                 continue
             }
-            Log.shared.info("\(method) \(path) -> HTTP \(response.status)")
+            Log.shared.info("\(method) \(logPath) -> HTTP \(response.status)")
             throw Self.httpError(response, settings: settings)
         }
     }
@@ -206,6 +301,29 @@ public final class JiraClient: @unchecked Sendable {
         if let m = json["message"]?.stringValue, !m.isEmpty { messages.append(m) }
         if messages.isEmpty, let m = json["errorMessage"]?.stringValue { messages.append(m) }
         return messages
+    }
+
+    /// Redirects are never followed (that could replay the Authorization
+    /// header to another address), so a 3xx is reported as an error. Only the
+    /// scheme and host of the Location header are mentioned, never its path or
+    /// query.
+    static func redirectError(_ response: HTTPResponse) -> JiraError {
+        var target = ""
+        if let location = response.header("Location"),
+            let url = URL(string: location.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let host = url.host, !host.isEmpty
+        {
+            let scheme = url.scheme.map { "\($0.lowercased())://" } ?? ""
+            target = " (to \(scheme)\(host))"
+        }
+        return JiraError(
+            status: response.status,
+            message: """
+                Jira redirected the request to another address\(target) (HTTP \(response.status)). \
+                Jira MCP does not follow redirects, so your login is never sent anywhere else. \
+                Check that the Jira address in Settings is correct (for example https:// rather than http://, \
+                or a site that has moved), and that you are not being sent to a single sign-on (SSO) or VPN login page.
+                """)
     }
 
     static func httpError(_ response: HTTPResponse, settings: ConnectionSettings) -> JiraError {

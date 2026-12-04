@@ -295,6 +295,9 @@
         private func saveAndTest() async {
             do {
                 try model.save(draft, token: token)
+            } catch AppModel.SaveError.cancelled {
+                // The user declined a confirmation (e.g. plain http://): keep the form as is.
+                return
             } catch {
                 status = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 return

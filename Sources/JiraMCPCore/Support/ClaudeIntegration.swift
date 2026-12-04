@@ -89,17 +89,25 @@ public enum ClaudeIntegration {
         return try write(config, to: configURL)
     }
 
+    /// Claude Desktop's config can hold other MCP servers' API keys, so the
+    /// rewritten file keeps the existing file's permissions (0600 for a new
+    /// file) and the backup is never more readable than the original. Both are
+    /// created with their final permissions, then renamed into place.
     private static func write(_ config: [String: JSONValue], to url: URL) throws -> URL? {
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var permissions = 0o600
         var backup: URL?
         if fm.fileExists(atPath: url.path) {
+            permissions = SecureFile.permissions(of: url) ?? 0o600
             let b = url.deletingPathExtension().appendingPathExtension("json.jira-mcp-backup")
-            try? fm.removeItem(at: b)
-            try fm.copyItem(at: url, to: b)
+            let original = try Data(contentsOf: url)
+            // Owner read/write at most, and nothing the original didn't allow.
+            let backupPermissions = (permissions & 0o600) | 0o400
+            try SecureFile.writeAtomically(original, to: b, permissions: backupPermissions)
             backup = b
         }
-        try JSONValue.object(config).encodedData(pretty: true).write(to: url, options: .atomic)
+        try SecureFile.writeAtomically(JSONValue.object(config).encodedData(pretty: true), to: url, permissions: permissions)
         return backup
     }
 

@@ -57,6 +57,9 @@ public actor MCPServer {
     private var initialized = false
     private var negotiatedVersion = MCPServer.supportedProtocolVersions[0]
     private var running: [String: Task<JSONValue, Never>] = [:]
+    /// Requests the client cancelled while they were running. Per MCP, the
+    /// server sends no response for them.
+    private var cancelledRequests: Set<String> = []
     private var lastAdvertisedToolNames: [String]?
 
     public init(registry: ToolRegistry = .standard, provider: JiraClientProvider, send: @escaping @Sendable (String) -> Void) {
@@ -128,6 +131,9 @@ public actor MCPServer {
         do {
             let result = try await handleRequest(method, params: params, id: id)
             return ["jsonrpc": "2.0", "id": id, "result": result]
+        } catch is RequestCancelled {
+            // The client cancelled this request: MCP says not to respond.
+            return nil
         } catch let error as RPCError {
             return Self.errorResponse(id: id, code: error.code, message: error.message)
         } catch {
@@ -143,8 +149,13 @@ public actor MCPServer {
         case "notifications/cancelled":
             if let requestId = params?["requestId"] {
                 let key = requestId.encodedString()
-                running[key]?.cancel()
-                Log.shared.debug("Cancelled request \(key)")
+                // Only requests still running are tracked, so unknown or
+                // late cancellations cannot grow the set.
+                if let task = running[key] {
+                    cancelledRequests.insert(key)
+                    task.cancel()
+                    Log.shared.debug("Cancelled request \(key)")
+                }
             }
         default:
             break
@@ -183,8 +194,10 @@ public actor MCPServer {
         let requested = params?["protocolVersion"]?.stringValue ?? ""
         negotiatedVersion = Self.supportedProtocolVersions.contains(requested) ? requested : Self.supportedProtocolVersions[0]
         let client = params?["clientInfo"]
-        Log.shared.info(
-            "Client connected: \(client?["name"]?.stringValue ?? "unknown") \(client?["version"]?.stringValue ?? "") (protocol \(negotiatedVersion))")
+        // Client-supplied strings: keep them short (Log also strips control characters).
+        let clientName = Log.sanitize(client?["name"]?.stringValue ?? "unknown", maxLength: 64)
+        let clientVersion = Log.sanitize(client?["version"]?.stringValue ?? "", maxLength: 32)
+        Log.shared.info("Client connected: \(clientName) \(clientVersion) (protocol \(negotiatedVersion))")
         return [
             "protocolVersion": .string(negotiatedVersion),
             "capabilities": ["tools": ["listChanged": true]],
@@ -236,6 +249,7 @@ public actor MCPServer {
         running[key] = task
         let result = await task.value
         running[key] = nil
+        if cancelledRequests.remove(key) != nil { throw RequestCancelled() }
         return result
     }
 
@@ -253,9 +267,20 @@ public actor MCPServer {
             return toolResult("Cancelled.", isError: true)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            Log.shared.info("\(tool.name) failed: \(message)")
+            // The message goes back to Claude, but is not logged: it can
+            // contain Jira's response text and what the user asked for.
+            Log.shared.info("\(tool.name) failed: \(failureReason(error)) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
             return toolResult(message, isError: true)
         }
+    }
+
+    /// A coarse, content-free description of a failure for the log: the
+    /// error's type and, for Jira errors, the HTTP status.
+    static func failureReason(_ error: Error) -> String {
+        if let jira = error as? JiraError {
+            return jira.status.map { "JiraError, HTTP \($0)" } ?? "JiraError"
+        }
+        return String(describing: type(of: error))
     }
 
     static func toolResult(_ text: String, isError: Bool) -> JSONValue {
@@ -272,6 +297,9 @@ public actor MCPServer {
         ["jsonrpc": "2.0", "id": id, "error": ["code": .int(code), "message": .string(message)]]
     }
 }
+
+/// Thrown internally for a request the client cancelled; it gets no response.
+struct RequestCancelled: Error {}
 
 struct RPCError: Error {
     let code: Int

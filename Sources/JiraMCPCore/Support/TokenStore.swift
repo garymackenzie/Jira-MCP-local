@@ -119,8 +119,8 @@ public struct FileTokenStore: TokenStore {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        try Data(token.utf8).write(to: fileURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        // Created 0600 from the start (no write-then-chmod window).
+        try SecureFile.writeAtomically(Data(token.utf8), to: fileURL)
     }
     public func deleteToken() throws {
         if FileManager.default.fileExists(atPath: fileURL.path) {

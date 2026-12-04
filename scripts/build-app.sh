@@ -60,6 +60,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+# NSAppTransportSecurity / NSAllowsArbitraryLoads: macOS App Transport Security
+# blocks plain http:// connections from app bundles. This exception exists only
+# so that a self-hosted Jira the user has explicitly entered as http:// keeps
+# working (the app warns and asks for confirmation before saving such an
+# address). The app and the MCP server only ever connect to the one Jira
+# address configured in settings; tool calls cannot send requests elsewhere.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -79,6 +85,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key><true/>
+  </dict>
   <key>NSHumanReadableCopyright</key><string>Jira MCP. Not affiliated with Atlassian or Anthropic.</string>
 </dict>
 </plist>

@@ -100,7 +100,9 @@ extension JiraClient {
     /// Returns `.null` for "unassigned".
     ///
     /// Accepts: "me", "unassigned"/"none", an accountId, a username, an email
-    /// address or a display name (which must match exactly one user).
+    /// address or a display name. Email addresses and display names must match
+    /// exactly one user exactly (case-insensitive); near matches are listed in
+    /// the error rather than picked.
     public func resolveUser(_ input: String) async throws -> JSONValue {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = value.lowercased()
@@ -118,24 +120,39 @@ extension JiraClient {
         if !isCloud && !value.contains(" ") && !value.contains("@") { return ["name": .string(value)] }
 
         let candidates = try await searchUsers(value)
+        guard !candidates.isEmpty else {
+            throw JiraError(status: nil, message: "No Jira user matches “\(value)”. Use jira_search_users to find the right person.")
+        }
+        // Only exact matches count: Jira's user search is fuzzy, and picking
+        // its only result could assign "John" to "Johnathan Smith".
         let exact = candidates.filter { u in
             [u["emailAddress"], u["displayName"], u["name"], u["accountId"]]
                 .compactMap { $0?.stringValue?.lowercased() }.contains(lower)
         }
-        let matches = exact.isEmpty ? candidates : exact
-        let active = matches.filter { $0["active"]?.boolValue ?? true }
-        let pool = active.isEmpty ? matches : active
-        guard !pool.isEmpty else {
-            throw JiraError(status: nil, message: "No Jira user matches “\(value)”. Use jira_search_users to find the right person.")
+        guard !exact.isEmpty else {
+            throw JiraError(
+                status: nil,
+                message: "No Jira user exactly matches “\(value)”. Similar users: \(Self.describeUsers(candidates, idKey: idKey)). "
+                    + "Ask the user which one they mean, then pass the exact \(idKey), email address or display name.")
         }
+        let active = exact.filter { $0["active"]?.boolValue ?? true }
+        let pool = active.isEmpty ? exact : active
         guard pool.count == 1, let id = pool[0][idKey]?.stringValue else {
-            let options = pool.prefix(10).compactMap { u -> String? in
-                guard let name = u["displayName"]?.stringValue, let id = u[idKey]?.stringValue else { return nil }
-                return "\(name) (\(idKey): \(id))"
-            }
-            throw JiraError(status: nil, message: "“\(value)” matches several users: \(options.joined(separator: "; ")). Pass the exact \(idKey) instead.")
+            throw JiraError(
+                status: nil,
+                message: "“\(value)” matches several users: \(Self.describeUsers(pool, idKey: idKey)). Pass the exact \(idKey) instead.")
         }
         return [idKey: .string(id)]
+    }
+
+    /// "Name (accountId: …); …" for at most 10 users, for error messages.
+    static func describeUsers(_ users: [JSONValue], idKey: String) -> String {
+        let options = users.prefix(10).compactMap { u -> String? in
+            guard let id = u[idKey]?.stringValue else { return nil }
+            let name = u["displayName"]?.stringValue ?? id
+            return "\(name) (\(idKey): \(id))"
+        }
+        return options.isEmpty ? "none with a usable \(idKey)" : options.joined(separator: "; ")
     }
 
     static func looksLikeAccountId(_ s: String) -> Bool {
