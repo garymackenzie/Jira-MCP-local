@@ -94,6 +94,19 @@
             Divider()
 
             Text("Jira MCP \(JiraMCPVersion.current)")
+            switch model.updateState {
+            case .idle:
+                Button("Check for Updates…") { Task { await model.checkForUpdates(userInitiated: true) } }
+            case .checking:
+                Text("Checking for updates…")
+            case .available(let release):
+                Button("Install Update \(release.version.description)…") { model.offerUpdate(release) }
+            case .installing(let release):
+                Text("Installing \(release.version.description)…")
+            }
+            Toggle(
+                "Check for Updates Automatically",
+                isOn: Binding(get: { model.checksForUpdates }, set: { model.setChecksForUpdates($0) }))
             Button("Quit Jira MCP") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The menu bar app can update itself. It looks for a new release on GitHub once a day (and from **Check for Updates…** in the menu), asks before installing, verifies the download, replaces the app and restarts. **Check for Updates Automatically** in the menu turns the daily check off. The MCP server still connects only to your Jira site. Details in [docs/SECURITY.md](docs/SECURITY.md#updates).
+
 ## 1.1.0
 
 **After updating:** if you had chosen "Read & write" (or "Allow deleting"), Jira MCP goes back to Read-only until you choose it again from the menu bar icon or run `JiraMCP setup`. This is the new Keychain grant described below.
