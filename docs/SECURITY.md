@@ -23,7 +23,8 @@ After an update, macOS may ask once whether JiraMCP may access the Keychain item
 - HTTPS is used unless you explicitly enter an `http://` address. Jira MCP asks you to confirm before saving an `http://` address that isn't on your own machine, because the token would travel unencrypted. (The app's `Info.plist` allows non-HTTPS loads only so that such an address works once you've confirmed it.)
 - Jira's XSRF protection is left on: Jira MCP does not send `X-Atlassian-Token: no-check`.
 - No cookies, caches or credentials are written to disk by the HTTP client (an ephemeral `URLSession` is used).
-- There is no telemetry, analytics or update checking. Nothing goes anywhere except your Jira site.
+- There is no telemetry or analytics. The MCP server (the part Claude runs) connects to nothing except your Jira site.
+- The menu bar app looks for a new version of itself once a day, and when you choose **Check for Updates…**. See [Updates](#updates).
 
 ## Access control
 
@@ -49,6 +50,20 @@ Be aware of these limits:
 - **Jira Cloud:** API tokens act with your full account permissions. Atlassian lets you set an expiry date (maximum one year), so pick a sensible one. Revoke tokens you no longer use at <https://id.atlassian.com/manage-profile/security/api-tokens>.
 - **Server/Data Center:** personal access tokens can also be given an expiry date, and can be revoked from your Jira profile.
 - Consider using a separate Jira account with limited permissions if you want a hard limit on what Claude can reach.
+
+## Updates
+
+The menu bar app can update itself from this project's [GitHub releases](https://github.com/garymackenzie/Jira-MCP-local/releases).
+
+- **What is sent.** One anonymous request to `api.github.com` for the latest release of this repository. It carries no credentials and nothing about you or your Jira, only the app's version in the `User-Agent` header. GitHub sees your IP address, as any website does. Turn off **Check for Updates Automatically** in the menu to stop the daily check.
+- **Nothing is installed without asking.** The app tells you when a newer version exists; it downloads and installs only after you click **Install and Restart**.
+- **What is checked before the app is replaced:**
+  - the download addresses are this repository's release on `github.com`, over HTTPS, and redirects are followed only to GitHub's own hosts;
+  - the download has the size GitHub lists and matches the SHA-256 published with the release;
+  - the unpacked app is Jira MCP, is exactly the announced version, and that version is newer than the one running (no downgrades);
+  - its code signature is intact, and if the running app is signed by a developer team, the update is signed by the same team.
+- **The limit of those checks.** While releases are not signed with a Developer ID (see below), macOS cannot tie an update to a publisher, and the checksum comes from the same place as the download. The update is then as trustworthy as the GitHub repository: anyone able to publish a release there could publish an update. An update installed this way is also not shown the Gatekeeper prompt a browser download gets. If that is not acceptable to you, turn automatic checks off and build from source with `./install.sh`.
+- Your settings and token are not touched by an update. macOS may ask once whether the new version may use the Keychain item; see above.
 
 ## Code signing
 

@@ -146,6 +146,12 @@ How the setting is enforced:
 
 The icon is an outline 🎫 in read-only mode and filled in read & write mode. It shows a ⚠️ if Jira MCP isn't set up or can't connect.
 
+## Updating
+
+Jira MCP looks for a new version once a day. When there is one it asks whether to install it; click **Install and Restart**, and afterwards let it restart Claude Desktop so Claude uses the new version too. You can also choose **Check for Updates…** from the menu bar icon at any time, or turn off **Check for Updates Automatically** there.
+
+Version 1.1.0 and earlier can't update themselves: download the latest version once from the [releases page](https://github.com/garymackenzie/Jira-MCP-local/releases/latest) and replace the app in Applications. What the update check sends and how a download is verified is described in [docs/SECURITY.md](docs/SECURITY.md#updates).
+
 ## Troubleshooting
 
 First, click the menu bar icon and choose **Check Setup…**. It checks every step and tells you what's wrong in plain language.

@@ -74,7 +74,7 @@
             fail.runModal()
         }
 
-        private static func relaunch(at url: URL) {
+        static func relaunch(at url: URL) {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in

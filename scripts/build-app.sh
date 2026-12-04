@@ -64,8 +64,9 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # blocks plain http:// connections from app bundles. This exception exists only
 # so that a self-hosted Jira the user has explicitly entered as http:// keeps
 # working (the app warns and asks for confirmation before saving such an
-# address). The app and the MCP server only ever connect to the one Jira
-# address configured in settings; tool calls cannot send requests elsewhere.
+# address). The MCP server only ever connects to the one Jira address
+# configured in settings, and tool calls cannot send requests elsewhere. The
+# menu bar app additionally contacts GitHub, over HTTPS only, to update itself.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -125,6 +125,8 @@ On Linux, `JiraMCP setup` stores the token in `~/.config/jira-mcp/token` (mode 6
    - If a release for that version already exists, the workflow does nothing. If the tag exists on a different commit, it fails; bump `VERSION` instead.
 3. The **Release** workflow tests, builds a universal app and attaches `JiraMCP-<version>.zip` plus `JiraMCP-<version>.zip.sha256` to a GitHub release. The SHA-256 is also printed at the top of the release notes; users can check a download with `shasum -a 256 -c JiraMCP-<version>.zip.sha256` in the folder holding both files.
 
+The app's own updater depends on this layout: the tag `v<version>`, the files `JiraMCP-<version>.zip` and `JiraMCP-<version>.zip.sha256` on the release, and the app named `JiraMCP.app` at the top of the zip. Changing any of them stops installed copies from updating (`Sources/JiraMCPCore/Support/Updates.swift`, `Sources/JiraMCP/App/AppUpdater.swift`).
+
 If the signing secrets below aren't configured, the release still ships, but ad-hoc signed and not notarized: the job shows a "Release is not notarized" warning and the release notes start with a notice telling users how to open the app (pointing to the README's [Download the app](../README.md#option-a-download-the-app) steps). When the built app is Developer ID signed with a stapled notarization ticket, the notes say "Signed and notarized" instead. The workflow checks the built app, not just which secrets exist.
 
 For local builds, `CODESIGN_IDENTITY` can also name a free self-signed code-signing certificate (see [Troubleshooting](TROUBLESHOOTING.md#macos-keeps-asking-for-keychain-access)); the app is then signed without a secure timestamp and isn't notarized.
