@@ -266,7 +266,7 @@ enum JiraTimestampParser {
         var offset = 0
         if let zone = group(8), zone != "Z", zone != "z" {
             let sign = zone.hasPrefix("-") ? -1 : 1
-            let digits = zone.dropFirst().filter { $0 != ":" }
+            let digits = String(zone.dropFirst().filter { $0 != ":" })
             guard let hh = Int(digits.prefix(2)), let mm = digits.count > 2 ? Int(digits.dropFirst(2)) : 0,
                 hh <= 18, mm <= 59
             else { return nil }

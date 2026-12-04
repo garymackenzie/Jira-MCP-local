@@ -9,7 +9,7 @@ enum WriteTools {
     }
 
     private static let textFormatNote =
-        "Plain text; Markdown headings, lists, **bold**, `code`, code blocks and links are converted to Jira formatting on Jira Cloud. On Server/Data Center, Jira wiki markup is used as-is."
+        "Plain text; Markdown headings, lists (nested by indenting 2 spaces; `- [ ]` task lists), **bold**, *italic*, ~~strike~~, `code`, code blocks, > quotes and links are converted to Jira formatting on Jira Cloud. On Server/Data Center, Jira wiki markup is used as-is."
 
     // MARK: - Issues
 

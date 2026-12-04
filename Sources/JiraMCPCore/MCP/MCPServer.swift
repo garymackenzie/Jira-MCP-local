@@ -87,7 +87,7 @@ public actor MCPServer {
     /// The result of processing one message.
     private enum Outcome: Sendable {
         /// Nothing to send (notifications, client responses, cancelled requests).
-        case none
+        case noResponse
         /// The response, available immediately.
         case response(JSONValue)
         /// A running tool call; its value is the response (nil if cancelled).
@@ -123,7 +123,7 @@ public actor MCPServer {
             return receive(batch: batch)
         }
         switch process(message, emitsOwnResponse: true) {
-        case .none:
+        case .noResponse:
             return nil
         case .response(let response):
             emit(response)
@@ -185,7 +185,7 @@ public actor MCPServer {
             var responses: [JSONValue] = []
             for outcome in outcomes {
                 switch outcome {
-                case .none: break
+                case .noResponse: break
                 case .response(let response): responses.append(response)
                 case .pending(let task): if let response = await task.value { responses.append(response) }
                 }
@@ -212,7 +212,7 @@ public actor MCPServer {
         let id = obj["id"]
         guard let method = obj["method"]?.stringValue else {
             // A response from the client (we never send requests): ignore.
-            if obj["result"] != nil || obj["error"] != nil { return .none }
+            if obj["result"] != nil || obj["error"] != nil { return .noResponse }
             return .response(Self.errorResponse(id: id ?? .null, code: -32600, message: "Invalid Request: missing method"))
         }
         let params = obj["params"]
@@ -220,7 +220,7 @@ public actor MCPServer {
         // Notifications (no id): never answered.
         guard let id, !id.isNull else {
             handleNotification(method, params: params)
-            return .none
+            return .noResponse
         }
 
         if !initializeHandled && method != "initialize" && method != "ping" {
