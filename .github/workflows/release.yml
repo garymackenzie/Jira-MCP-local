@@ -1,7 +1,15 @@
 name: Release
 
-# Push a tag like v1.0.0 to build the app and attach it to a GitHub release.
-# The tagged commit must already be on main, and the tag must match VERSION.
+# Builds the app and publishes a GitHub release. It starts in three ways:
+#
+#   1. A merge to main that changes VERSION. The workflow creates the tag
+#      v<VERSION> itself, on the merged commit. This is the normal way.
+#   2. "Run workflow" on the Actions tab (branch: main), to release the
+#      version currently in VERSION on main.
+#   3. Pushing a tag like v1.0.0 by hand. The tagged commit must already be on
+#      main, and the tag must match VERSION.
+#
+# If a release for v<VERSION> already exists, 1 and 2 do nothing.
 #
 # Optional signing/notarization (recommended for distributing to others) —
 # add these repository secrets:
@@ -15,29 +23,82 @@ name: Release
 
 on:
   push:
+    branches: [main]
+    paths: [VERSION]
     tags: ["v*"]
+  workflow_dispatch:
 
 # Read-only by default; only the release job below gets contents: write.
 permissions:
   contents: read
 
+# One release at a time; never cancel one that is running.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  # Decides what to release, before anything asks for approval or secrets.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Decide what to release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # A tag pushed by hand: release exactly that tag.
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Releasing pushed tag $GITHUB_REF_NAME."
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Releases are made from main only (this run is on $GITHUB_REF_NAME)."
+            exit 1
+          fi
+          VERSION="$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$GITHUB_SHA" | tr -d '[:space:]')"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION must look like 1.2.3 (got '$VERSION')."
+            exit 1
+          fi
+          TAG="v$VERSION"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > /dev/null 2>&1; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::A release for $TAG already exists, so there is nothing to do. Change VERSION to make a new release."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Releasing $TAG from $GITHUB_SHA."
+          fi
+
   release:
+    needs: plan
+    if: ${{ needs.plan.outputs.release == 'true' }}
     runs-on: macos-15
-    # Signing secrets live in the protected "release" environment (tag rule
-    # v*, required reviewer). Repository-level secrets also still work.
+    # Signing secrets live in the protected "release" environment (allow the
+    # main branch and v* tags, with a required reviewer). Repository-level
+    # secrets also still work.
     environment: release
     timeout-minutes: 45
     permissions:
-      contents: write # create the GitHub release and upload assets
+      contents: write # create the tag and the GitHub release, upload assets
     env:
+      TAG: ${{ needs.plan.outputs.tag }}
       HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       HAS_NOTARY: ${{ secrets.APPLE_APP_PASSWORD != '' }}
     steps:
       # This repository uses Git's SHA-256 object format, which
       # actions/checkout doesn't support yet, so check out with plain git.
-      # The fetch is not shallow, so the tag's full history is available for
-      # the ancestry check below.
+      # The fetch is not shallow, so the full history is available for the
+      # ancestry check below.
       - name: Check out
         env:
           TOKEN: ${{ github.token }}
@@ -48,10 +109,15 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$AUTH" fetch -q --tags origin "$GITHUB_REF"
-          git checkout -q FETCH_HEAD
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            git checkout -q FETCH_HEAD
+          else
+            # The exact commit this run was started for, even if main has moved on.
+            git checkout -q "$GITHUB_SHA"
+          fi
           git log -1 --oneline
 
-      - name: Check tag is on main
+      - name: Check commit is on main
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -60,14 +126,27 @@ jobs:
           # Full (non-shallow) fetch of main so merge-base can walk its history.
           git -c http.extraheader="$AUTH" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
           if git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo "Tagged commit $(git rev-parse HEAD) is on main."
+            echo "Commit $(git rev-parse HEAD) is on main."
           else
-            echo "::error::Tag ${GITHUB_REF_NAME} points at $(git rev-parse HEAD), which is not on main. Merge to main first, then tag a commit on main."
+            echo "::error::$TAG would be released from $(git rev-parse HEAD), which is not on main. Merge to main first."
             exit 1
           fi
 
       - name: Check tag matches VERSION
-        run: test "v$(tr -d '[:space:]' < VERSION)" = "${GITHUB_REF_NAME}"
+        run: |
+          set -euo pipefail
+          test "v$(tr -d '[:space:]' < VERSION)" = "$TAG"
+          # If the tag already exists it must point at this commit. When it
+          # doesn't exist yet, the publish step creates it here.
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::Tag $TAG already exists and points at a different commit. Change VERSION to make a new release."
+              exit 1
+            fi
+            echo "TAG_EXISTS=true" >> "$GITHUB_ENV"
+          else
+            echo "TAG_EXISTS=false" >> "$GITHUB_ENV"
+          fi
 
       - name: Test
         run: swift test
@@ -148,7 +227,7 @@ jobs:
         run: |
           set -euo pipefail
           SERVER="${GITHUB_SERVER_URL:-https://github.com}"
-          README_URL="$SERVER/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#option-a-download-the-app"
+          README_URL="$SERVER/$GITHUB_REPOSITORY/blob/$TAG/README.md#option-a-download-the-app"
           NOTES="$RUNNER_TEMP/release-notes.md"
           if [ "$SIGNING_STATUS" = "notarized" ]; then
             printf '%s\n\n' "**Signed and notarized.** This build is signed with a Developer ID certificate and notarized by Apple, so macOS opens it without a Gatekeeper warning." > "$NOTES"
@@ -169,9 +248,16 @@ jobs:
           } >> "$NOTES"
           # Per `gh release create --help`, text passed with --notes is
           # prepended to the --generate-notes output.
-          gh release create "$GITHUB_REF_NAME" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" \
-            --verify-tag \
-            --title "Jira MCP ${GITHUB_REF_NAME#v}" \
+          # An existing tag is used as it is; otherwise the release creates the
+          # tag on the commit that was built.
+          if [ "$TAG_EXISTS" = "true" ]; then
+            TAG_ARGS=(--verify-tag)
+          else
+            TAG_ARGS=(--target "$(git rev-parse HEAD)")
+          fi
+          gh release create "$TAG" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" \
+            "${TAG_ARGS[@]}" \
+            --title "Jira MCP ${TAG#v}" \
             --generate-notes \
             --notes "$(cat "$NOTES")"
 
