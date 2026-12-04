@@ -60,6 +60,8 @@ public actor MCPServer {
     private let registry: ToolRegistry
     private let provider: JiraClientProvider
     private let send: @Sendable (String) -> Void
+    /// Where finished tool calls are noted for the menu bar app (nil in tests).
+    private let activity: ActivityLog?
 
     /// Set by `notifications/initialized`; enables list_changed notifications.
     private var initialized = false
@@ -78,9 +80,13 @@ public actor MCPServer {
     private var nextBatchToken = 0
     private var lastAdvertisedToolNames: [String]?
 
-    public init(registry: ToolRegistry = .standard, provider: JiraClientProvider, send: @escaping @Sendable (String) -> Void) {
+    public init(
+        registry: ToolRegistry = .standard, provider: JiraClientProvider, activity: ActivityLog? = nil,
+        send: @escaping @Sendable (String) -> Void
+    ) {
         self.registry = registry
         self.provider = provider
+        self.activity = activity
         self.send = send
     }
 
@@ -349,11 +355,12 @@ public actor MCPServer {
         }
         let arguments = ToolArguments(params?["arguments"])
         let provider = self.provider
+        let activity = self.activity
         // Detached: the tool runs off the actor, so other messages (including
         // a cancellation of this call) are processed while it runs.
         // Cancelling this task cancels the tool's Jira requests.
         let task = Task.detached { [self] () -> JSONValue? in
-            let result = await Self.execute(tool: tool, arguments: arguments, provider: provider)
+            let result = await Self.execute(tool: tool, arguments: arguments, provider: provider, activity: activity)
             return await self.finishToolCall(key: key, id: id, result: result, emitsOwnResponse: emitsOwnResponse)
         }
         running[key] = task
@@ -371,7 +378,9 @@ public actor MCPServer {
         return response
     }
 
-    static func execute(tool: Tool, arguments: ToolArguments, provider: JiraClientProvider) async -> JSONValue {
+    static func execute(
+        tool: Tool, arguments: ToolArguments, provider: JiraClientProvider, activity: ActivityLog? = nil
+    ) async -> JSONValue {
         let started = Date()
         do {
             let policy = provider.policy()
@@ -380,6 +389,7 @@ public actor MCPServer {
             let client = try provider.client()
             let output = try await tool.handler(arguments, ToolContext(client: client, policy: policy))
             Log.shared.info("\(tool.name) ok (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+            activity?.record(tool: tool.name, ok: true)
             return toolResult(output.renderedText, isError: false)
         } catch is CancellationError {
             return toolResult("Cancelled.", isError: true)
@@ -388,6 +398,7 @@ public actor MCPServer {
             // The message goes back to Claude, but is not logged: it can
             // contain Jira's response text and what the user asked for.
             Log.shared.info("\(tool.name) failed: \(failureReason(error)) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+            activity?.record(tool: tool.name, ok: false)
             return toolResult(message, isError: true)
         }
     }

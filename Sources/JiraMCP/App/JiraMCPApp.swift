@@ -13,10 +13,9 @@
 
         var body: some Scene {
             MenuBarExtra {
-                MenuContent(model: model)
+                MenuContent(model: model, activity: ActivityMonitor.shared)
             } label: {
-                Image(systemName: model.menuBarSymbol)
-                    .accessibilityLabel("Jira MCP")
+                MenuBarIcon(model: model, activity: ActivityMonitor.shared, pulse: ActivityMonitor.shared.pulse)
             }
             .menuBarExtraStyle(.menu)
         }
@@ -28,6 +27,7 @@
                 SystemActions.offerMoveToApplicationsIfNeeded()
                 let model = AppModel.shared
                 model.start()
+                ActivityMonitor.shared.start()
                 if !model.isConfigured {
                     SettingsWindowController.shared.show(model: model)
                 }
@@ -44,11 +44,20 @@
 
     struct MenuContent: View {
         @ObservedObject var model: AppModel
+        @ObservedObject var activity: ActivityMonitor
 
         var body: some View {
             Text(model.connection.menuTitle)
             if let host = model.siteHost {
                 Text(host)
+            }
+            Text(activity.lastRequestTitle)
+            if !activity.entries.isEmpty {
+                Menu("Recent Requests") {
+                    ForEach(Array(activity.entries.enumerated()), id: \.offset) { _, entry in
+                        Text(ActivityMonitor.title(for: entry))
+                    }
+                }
             }
 
             Divider()

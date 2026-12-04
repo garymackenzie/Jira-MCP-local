@@ -161,6 +161,15 @@ jobs:
           open ~/Applications/JiraMCP.app
           sleep 12
           screencapture -x shots/first-run.png
+          # Pretend Claude just used Jira, so the menu bar icon pulses.
+          DIR="$HOME/Library/Application Support/JiraMCP"
+          mkdir -p "$DIR"
+          printf '{"entries":[{"at":"%s","tool":"jira_whoami","ok":true}]}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/activity.json"
+          sleep 5
+          for i in 1 2 3 4 5 6; do
+            screencapture -x "shots/in-use-$i.png"
+            sleep 0.4
+          done
           osascript -e 'tell application id "local.jiramcp.JiraMCP" to quit' || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
