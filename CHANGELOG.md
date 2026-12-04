@@ -23,6 +23,21 @@ Fixes
 - Assigning by a partial name no longer picks the only search result; it lists similar users and asks for the exact name, email or id.
 - Cancelled requests get no response, as the MCP specification requires.
 - Logging can no longer crash the server when stderr is closed or the disk is full.
+- `jira_search_issues` returns requested standard fields such as `components`, `fixVersions` and `description`; they were silently dropped before.
+- `jira_assign_issue` no longer unassigns when `assignee` is missing or empty; use "unassigned" to unassign.
+- Markdown quotes containing headings, `---` or nested quotes no longer make Jira Cloud reject a comment or description.
+- Markdown keeps nested lists, `~~strike~~`, `- [ ]` / `- [x]` task lists and ordered lists that start above 1, so editing a description no longer flattens them. A line starting with a year ("2024. …") is no longer treated as a list.
+- `jira_add_worklog` accepts a plain date or a time without a zone for `started` (taken as UTC), and explains the accepted formats instead of failing with HTTP 400.
+- `jira_api_request` rejects a `body` that looks like JSON but isn't, instead of sending it as text.
+- Messages are handled strictly in the order they arrive, so cancelling a call right after starting it always works.
+- Requests sent before `initialize` are refused, JSON-RPC batches are refused under protocol 2025-06-18 and later, and a call reusing the id of one still running is rejected.
+
+Performance
+
+- Settings are cached per version of `config.json`: an unchanged file costs one file-status check per request, with no read, decode or Keychain lookup. Changes still apply on the next request.
+- JSON is parsed in one pass by a small built-in parser, replacing type-by-type probing.
+- `jira_get_comments` makes one request instead of two for short discussions.
+- One HTTP session is reused, and saving settings tests the connection once.
 
 ## 1.0.1
 
