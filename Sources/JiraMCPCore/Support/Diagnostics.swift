@@ -23,7 +23,7 @@ public enum Diagnostics {
 
     public static func run(
         resolver: SettingsResolver = SettingsResolver(),
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = URLSessionTransport.shared,
         executablePath: String?
     ) async -> [Item] {
         var items: [Item] = []

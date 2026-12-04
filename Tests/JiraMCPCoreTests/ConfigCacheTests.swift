@@ -32,12 +32,14 @@ final class ConfigCacheTests: XCTestCase {
         dir.appendingPathComponent("config.json")
     }
 
-    /// A store with an in-memory grant whose file reads are counted.
-    private func countingStore(_ url: URL, grants: AccessGrantStore = InMemoryAccessGrantStore())
-        -> (ConfigStore, ReadCounter)
-    {
+    /// A store with an in-memory grant whose file reads are counted. With
+    /// `minimumAge` 0 even a file written a moment ago is cached.
+    private func countingStore(
+        _ url: URL, grants: AccessGrantStore = InMemoryAccessGrantStore(), minimumAge: TimeInterval = 0
+    ) -> (ConfigStore, ReadCounter) {
         let counter = ReadCounter()
-        let store = ConfigStore(fileURL: url, grantStore: grants, readData: { try counter.read($0) })
+        let store = ConfigStore(
+            fileURL: url, grantStore: grants, readData: { try counter.read($0) }, cacheMinimumAge: minimumAge)
         return (store, counter)
     }
 
@@ -96,17 +98,45 @@ final class ConfigCacheTests: XCTestCase {
         XCTAssertEqual(counter.count, 2)
     }
 
-    func testInPlaceRewriteIsSeenOnTheNextLoad() throws {
+    /// Same inode, same size, and quite possibly the same ctime (Linux uses
+    /// a coarse clock for file times): only the default minimum age, which
+    /// keeps just-written files out of the cache, makes this reliable.
+    func testInPlaceRewriteRightAfterAWriteIsSeen() throws {
         let url = configURL()
         try replaceExternally(url, readOnlyJSON)
-        let (store, _) = countingStore(url)
+        let (store, counter) = countingStore(url, minimumAge: ConfigStoreCache.defaultMinimumAge)
         XCTAssertEqual(try store.load()?.jiraURL, "https://one.atlassian.net")
+        XCTAssertEqual(try store.load()?.jiraURL, "https://one.atlassian.net")
+        XCTAssertEqual(counter.count, 2, "A file changed a moment ago is not cached")
 
         let handle = try FileHandle(forWritingTo: url)
-        handle.truncateFile(atOffset: 0)
-        handle.write(Data(otherJSON.utf8))
-        handle.closeFile()
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(otherJSON.utf8))
+        try handle.close()
         XCTAssertEqual(try store.load()?.jiraURL, "https://two.atlassian.net")
+    }
+
+    func testOnlySettledFilesAreCached() throws {
+        let cache = ConfigStoreCache(minimumAge: 2)
+        let url = configURL()
+        try replaceExternally(url, readOnlyJSON)
+        let stamp = try XCTUnwrap(FileStamp(path: url.path))
+        let written = Date(timeIntervalSince1970: stamp.changeTime)
+
+        cache.storeConfig(AppConfig(), for: stamp, now: written.addingTimeInterval(0.5))
+        XCTAssertTrue(cache.config(for: stamp) == nil)
+        cache.storeGrant(.readWrite, for: stamp, now: written.addingTimeInterval(0.5))
+        XCTAssertNil(cache.grant(for: stamp, now: written.addingTimeInterval(0.6)))
+
+        cache.storeConfig(AppConfig(), for: stamp, now: written.addingTimeInterval(3))
+        XCTAssertEqual(cache.config(for: stamp), .some(AppConfig()))
+        cache.storeGrant(.readWrite, for: stamp, now: written.addingTimeInterval(3))
+        XCTAssertEqual(cache.grant(for: stamp, now: written.addingTimeInterval(4)), .readWrite)
+        XCTAssertNil(cache.grant(for: stamp, now: written.addingTimeInterval(3 + ConfigStoreCache.maxAge)))
+
+        cache.invalidate()
+        XCTAssertTrue(cache.config(for: stamp) == nil)
+        XCTAssertNil(cache.grant(for: stamp, now: written.addingTimeInterval(4)))
     }
 
     func testDeletedFileIsNil() throws {

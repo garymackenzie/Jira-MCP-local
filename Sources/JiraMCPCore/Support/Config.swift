@@ -158,7 +158,7 @@ public struct ConfigStore: Sendable {
     public let fileURL: URL
     public let grantStore: AccessGrantStore
     /// Shared by copies of this store (it's a class), not by other instances.
-    private let cache = ConfigStoreCache()
+    private let cache: ConfigStoreCache
     /// Reads the config file's bytes. Replaceable only so tests can observe
     /// when the file is actually read and decoded.
     private let readData: @Sendable (URL) throws -> Data
@@ -170,14 +170,20 @@ public struct ConfigStore: Sendable {
     public init(fileURL: URL = AppPaths.configFile(), grantStore: AccessGrantStore? = nil) {
         self.init(
             fileURL: fileURL, grantStore: grantStore ?? Self.defaultGrantStore(for: fileURL),
-            readData: { try Data(contentsOf: $0) })
+            readData: { try Data(contentsOf: $0) }, cacheMinimumAge: ConfigStoreCache.defaultMinimumAge)
     }
 
-    /// Test hook: `readData` is called whenever the file has to be read.
-    init(fileURL: URL, grantStore: AccessGrantStore, readData: @escaping @Sendable (URL) throws -> Data) {
+    /// Test hook: `readData` is called whenever the file has to be read, and
+    /// `cacheMinimumAge` (see `ConfigStoreCache`) can be 0 so that a file
+    /// written by the test itself is cached at once.
+    init(
+        fileURL: URL, grantStore: AccessGrantStore, readData: @escaping @Sendable (URL) throws -> Data,
+        cacheMinimumAge: TimeInterval
+    ) {
         self.fileURL = fileURL
         self.grantStore = grantStore
         self.readData = readData
+        self.cache = ConfigStoreCache(minimumAge: cacheMinimumAge)
     }
 
     /// The Keychain is used only when the config file is at its default

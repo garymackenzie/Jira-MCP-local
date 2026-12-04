@@ -183,9 +183,12 @@ public struct FileAccessGrantStore: AccessGrantStore {
 
 /// Identifies one version of a file: its device, inode, size and
 /// status-change time (ctime). Unlike the modification time, ctime can't be
-/// set back by an ordinary process, so a changed file always gets a new
-/// stamp (on file systems with sub-second timestamps, such as APFS and
-/// ext4; the size and inode make a same-second collision unlikely elsewhere).
+/// set back by an ordinary process, so a changed file gets a new stamp,
+/// with one caveat: timestamps have a granularity (a clock tick of a few
+/// milliseconds on Linux, a second on some file systems), so two changes in
+/// quick succession can share a ctime, and an inode freed by an atomic
+/// replace can be reused. `ConfigStoreCache` therefore only caches versions
+/// whose ctime is older than `ConfigStoreCache.defaultMinimumAge`.
 struct FileStamp: Equatable, Sendable {
     let device: UInt64
     let inode: UInt64
@@ -207,6 +210,9 @@ struct FileStamp: Equatable, Sendable {
             nanoseconds = Int(info.st_ctim.tv_nsec)
         #endif
     }
+
+    /// The status-change time, in seconds since 1970.
+    var changeTime: TimeInterval { TimeInterval(seconds) + TimeInterval(nanoseconds) / 1_000_000_000 }
 }
 
 /// Caches what a `ConfigStore` read, keyed on the config file's `FileStamp`.
@@ -221,6 +227,9 @@ struct FileStamp: Equatable, Sendable {
 ///   `maxAge`. Any change to `config.json` (including the app's own saves,
 ///   which always rewrite it when the grant changes) invalidates it. If the
 ///   config asks for less than a cached grant, the config wins anyway.
+/// - Nothing is cached for a file version changed less than `minimumAge`
+///   ago (see `FileStamp`): a later change within the same timestamp tick
+///   could otherwise look identical. Such versions are simply read again.
 final class ConfigStoreCache: @unchecked Sendable {
     private struct GrantEntry {
         let stamp: FileStamp
@@ -235,10 +244,22 @@ final class ConfigStoreCache: @unchecked Sendable {
     }
 
     static let maxAge: TimeInterval = 30
+    static let defaultMinimumAge: TimeInterval = 2
 
+    let minimumAge: TimeInterval
     private let lock = NSLock()
     private var grantEntry: GrantEntry?
     private var configEntry: ConfigEntry?
+
+    init(minimumAge: TimeInterval = ConfigStoreCache.defaultMinimumAge) {
+        self.minimumAge = minimumAge
+    }
+
+    /// Whether `stamp` is old enough that a later change can't share it.
+    private func isSettled(_ stamp: FileStamp, now: Date) -> Bool {
+        guard minimumAge > 0 else { return true }
+        return now.timeIntervalSince1970 - stamp.changeTime >= minimumAge
+    }
 
     // MARK: Grant
 
@@ -255,7 +276,11 @@ final class ConfigStoreCache: @unchecked Sendable {
     func storeGrant(_ grant: AccessGrant, for stamp: FileStamp?, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
-        grantEntry = stamp.map { GrantEntry(stamp: $0, grant: grant, readAt: now) }
+        if let stamp, isSettled(stamp, now: now) {
+            grantEntry = GrantEntry(stamp: stamp, grant: grant, readAt: now)
+        } else {
+            grantEntry = nil
+        }
     }
 
     // MARK: Decoded config file
@@ -269,10 +294,10 @@ final class ConfigStoreCache: @unchecked Sendable {
         return .some(entry.config)
     }
 
-    func storeConfig(_ config: AppConfig?, for stamp: FileStamp) {
+    func storeConfig(_ config: AppConfig?, for stamp: FileStamp, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
-        configEntry = ConfigEntry(stamp: stamp, config: config)
+        configEntry = isSettled(stamp, now: now) ? ConfigEntry(stamp: stamp, config: config) : nil
     }
 
     // MARK: -
