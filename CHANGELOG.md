@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - The menu bar icon pulses while Claude is using Jira (a tool call in the last two minutes), and the menu shows when the last request was, with a **Recent Requests** list of the last 10 tool calls (time, tool, and whether it failed).
 
